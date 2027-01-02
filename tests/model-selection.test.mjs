@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createAccountGenerationHttp } from "../src/account-generation-http.mjs";
+import { DatabaseSync } from "node:sqlite";
 import { GEMINI_MODELS, createTestingModelsHttp, geminiTesting } from "../src/gemini-testing.mjs";
+import { countModelRequest, readModelRequests } from "../src/model-usage.mjs";
 import { createCreationContract } from "../public/join/studio-join.mjs";
 import { mapCreateOutcome, reasonCopy } from "../public/lw-create-progress.mjs";
 import {
@@ -21,6 +23,7 @@ const env = {
   FOUNDER_ALLOWANCE_ACCOUNT_ID: founder,
   GEMINI_API_KEY: "test-key",
   GEMINI_IN_CREATE: "founder",
+  GEMINI_ADDED_MODELS: "gemma-4-31b-it,gemma-4-26b-a4b-it,antigravity-preview-09-2026",
 };
 const binding = (accountId) => ({
   authorize: async () => ({
@@ -31,8 +34,34 @@ const binding = (accountId) => ({
   }),
 });
 
-function generation({ accountId = founder, settings = env, google } = {}) {
-  const calls = { google: [], cloudflare: [], reserved: [], finished: [] };
+// Google's three reply shapes, each holding the same page.
+const googleSays = (url, content = html) => {
+  if (url.endsWith(":generateContent"))
+    return {
+      candidates: [
+        {
+          finishReason: "STOP",
+          content: { parts: [{ text: "secret thought", thought: true }, { text: content }] },
+        },
+      ],
+    };
+  if (url.endsWith("/interactions")) return { id: "run-1", status: "in_progress" };
+  if (url.endsWith("/run-1"))
+    return {
+      id: "run-1",
+      status: "completed",
+      environment_id: "env-1",
+      steps: [
+        { type: "model_output", content: [{ type: "text", text: "Working on it" }] },
+        { type: "model_output", content: [{ type: "text", text: content }] },
+      ],
+    };
+  return { choices: [{ finish_reason: "stop", message: { content } }] };
+};
+
+let clock = 0;
+function generation({ accountId = founder, settings = env, google, countRequest } = {}) {
+  const calls = { google: [], agent: [], cloudflare: [], reserved: [], finished: [] };
   const handle = createAccountGenerationHttp({
     mode: "test",
     studioOrigin: origin,
@@ -58,12 +87,19 @@ function generation({ accountId = founder, settings = env, google } = {}) {
         };
       },
     },
-    gemini: geminiTesting(settings, async (url, init) => {
-      calls.google.push({ url, init, body: JSON.parse(init.body) });
-      return google
-        ? google()
-        : Response.json({ choices: [{ finish_reason: "stop", message: { content: html } }] });
-    }),
+    gemini: geminiTesting(
+      settings,
+      async (url, init) => {
+        if (!init.body) {
+          calls.agent.push(init.method + " " + url.split("/v1beta/")[1]);
+          if (init.method !== "GET") return new Response("");
+        } else calls.google.push({ url, init, body: JSON.parse(init.body) });
+        return google ? google(url, init) : Response.json(googleSays(url));
+      },
+      async (ms) => void (clock += ms),
+      () => clock,
+    ),
+    countRequest,
     deliveryDb: {
       withSession: () => ({
         prepare: () => ({
@@ -103,7 +139,9 @@ test("the founder can generate with every listed Gemini model, outside the Cloud
   for (const { id } of GEMINI_MODELS)
     assert.equal((await g.send({ model: id })).status, "completed");
   assert.deepEqual(
-    g.calls.google.map((c) => c.body.model),
+    g.calls.google.map(
+      (c) => c.body.model ?? c.body.agent ?? /models\/(.+):/.exec(new URL(c.url).pathname)[1],
+    ),
     GEMINI_MODELS.map((m) => m.id),
   );
   const { url, init, body } = g.calls.google[0];
@@ -112,6 +150,141 @@ test("the founder can generate with every listed Gemini model, outside the Cloud
   assert.equal(body.max_tokens, 32768);
   assert.ok(g.calls.reserved.every((c) => c.neurons === 1));
   assert.deepEqual(g.calls.cloudflare, []);
+  for (const call of g.calls.google) assert.ok(!call.url.includes("test-key"));
+  const gemma = g.calls.google.find((c) => c.url.includes("gemma-4-31b-it"));
+  assert.equal(gemma.init.headers["x-goog-api-key"], "test-key");
+  assert.equal(gemma.body.generationConfig.thinkingConfig.thinkingLevel, "minimal");
+  // The agent has no web tool and no network, and what it leaves at Google is deleted.
+  const agent = g.calls.google.at(-1).body;
+  assert.match(agent.input, /A bakery/);
+  assert.deepEqual(agent.tools, [{ type: "code_execution" }]);
+  assert.deepEqual(agent.environment, { type: "remote", network: "disabled" });
+  assert.deepEqual(g.calls.agent, [
+    "GET interactions/run-1",
+    "DELETE interactions/run-1",
+    "DELETE environments/env-1",
+  ]);
+});
+
+test("an Antigravity run that takes too long is stopped, and deleted only once it ended", async () => {
+  const late = async (statusAfterCancel, dropped = () => false) => {
+    let status = "in_progress";
+    let checks = 0;
+    const g = generation({
+      google: (url) => {
+        if (url.endsWith("/run-1") && dropped(++checks)) return new Response("", { status: 503 });
+        return Response.json({ id: "run-1", status });
+      },
+    });
+    const push = g.calls.agent.push.bind(g.calls.agent);
+    g.calls.agent.push = (call) => {
+      if (call.endsWith("/cancel")) status = statusAfterCancel;
+      return push(call);
+    };
+    const result = await g.send({ model: "antigravity-preview-09-2026" });
+    assert.deepEqual(result, { status: "failed_counted", reason: "ai_timeout" });
+    assert.equal(g.calls.google.length, 1, "never sent twice");
+    return g.calls.agent;
+  };
+  const stopped = await late("cancelled", (n) => n === 2);
+  assert.equal(stopped.filter((c) => c.startsWith("GET")).length, 31);
+  assert.deepEqual(stopped.slice(-3), [
+    "POST interactions/run-1/cancel",
+    "GET interactions/run-1",
+    "DELETE interactions/run-1",
+  ]);
+  const unconfirmed = await late("in_progress");
+  assert.ok(unconfirmed.includes("POST interactions/run-1/cancel"));
+  assert.ok(!unconfirmed.some((c) => c.startsWith("DELETE")));
+});
+
+test("a Gemma or Antigravity reply that isn't a finished page says why", async () => {
+  for (const [model, data, reason] of [
+    ["gemma-4-31b-it", { candidates: [{ finishReason: "MAX_TOKENS" }] }, "ai_length"],
+    ["gemma-4-31b-it", { candidates: [{ finishReason: "SAFETY" }] }, "ai_declined"],
+    ["gemma-4-31b-it", { promptFeedback: { blockReason: "OTHER" } }, "ai_declined"],
+    ["gemma-4-31b-it", { candidates: [{ finishReason: "OTHER" }] }, "ai_error"],
+    ["antigravity-preview-09-2026", { id: "run-1", status: "incomplete" }, "ai_length"],
+    ["antigravity-preview-09-2026", { id: "run-1", status: "failed" }, "ai_error"],
+    ["antigravity-preview-09-2026", { id: "run-1", status: "completed" }, "ai_format"],
+    ["antigravity-preview-09-2026", { id: "../x", status: "completed" }, "ai_error"],
+  ]) {
+    const g = generation({ google: () => Response.json(data) });
+    assert.deepEqual(await g.send({ model }), { status: "failed_counted", reason });
+  }
+});
+
+// Just enough of D1 over SQLite for the one counter table.
+function counterDb() {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec("CREATE TABLE generation_quota (day TEXT PRIMARY KEY, count INTEGER NOT NULL)");
+  const statement = (sql, args = []) => ({
+    bind: (...values) => statement(sql, values),
+    all: async () => ({ results: sqlite.prepare(sql).all(...args) }),
+    run: () => sqlite.prepare(sql).run(...args),
+  });
+  return {
+    sqlite,
+    prepare: (sql) => statement(sql),
+    batch: async (all) => all.map((s) => s.run()),
+  };
+}
+
+test("requests are counted per model for every account, and restart at each provider's midnight", async () => {
+  const db = counterDb();
+  let now = Date.parse("2027-01-02T03:00:00Z"); // 7 PM Jan 1, Pacific
+  const countRequest = (id) => countModelRequest(db, id, { now });
+  await generation({ countRequest }).send({ model: "gemini-3.6-flash" });
+  const busy = () => new Response("", { status: 503 });
+  await generation({ countRequest, google: busy }).send({ model: "gemini-3.6-flash" });
+  await generation({ countRequest, accountId: customer }).send({});
+  await generation({ countRequest, accountId: customer }).send({ html }); // a refinement
+  await generation({ countRequest, accountId: customer }).send({ model: "gemini-3.6-flash" });
+  let used = await readModelRequests(db, now);
+  assert.deepEqual(
+    [...used].filter(([, n]) => n),
+    [
+      ["gemma", 2],
+      ["gemini-3.6-flash", 2],
+    ],
+  );
+  now = Date.parse("2027-01-02T09:00:00Z"); // after midnight Pacific
+  used = await readModelRequests(db, now);
+  assert.equal(used.get("gemini-3.6-flash"), 0);
+  assert.equal(used.get("gemma"), 2);
+  db.sqlite.exec("INSERT INTO generation_quota VALUES ('2027-01-02',5),('!photo:2027-01-02',7)");
+  await countRequest("gemini-helium");
+  assert.deepEqual(
+    db.sqlite
+      .prepare("SELECT day FROM generation_quota ORDER BY day")
+      .all()
+      .map((r) => r.day),
+    [
+      "!model:2027-01-02:@cf/google/gemma-4-26b-a4b-it",
+      "!model:2027-01-02:gemini-helium",
+      "!photo:2027-01-02",
+      "2027-01-02",
+    ],
+  );
+  // A damaged count is unknown, never 0.
+  db.sqlite.exec("UPDATE generation_quota SET count='x' WHERE day LIKE '!model:%helium'");
+  assert.equal((await readModelRequests(db, now)).get("gemini-helium"), null);
+  assert.equal(await readModelRequests({}, now), null);
+  // While the source is frozen or replaced, nothing is counted.
+  const sourceFence = { sourceId: founder, incarnation: customer };
+  db.sqlite.exec(`CREATE TABLE deployment_identity (singleton, restore_ready, id);
+    CREATE TABLE workspace_erasure_authority (singleton, source_id, incarnation);
+    INSERT INTO deployment_identity VALUES (1, 1, '${sourceFence.sourceId}');
+    INSERT INTO workspace_erasure_authority VALUES (1, '${sourceFence.sourceId}', '${sourceFence.incarnation}')`);
+  const lite = async () => (await readModelRequests(db, now)).get("gemini-3.5-flash-lite");
+  await countModelRequest(db, "gemini-3.5-flash-lite", { now, sourceFence });
+  assert.equal(await lite(), 1);
+  db.sqlite.exec("UPDATE deployment_identity SET restore_ready=0");
+  await countModelRequest(db, "gemini-3.5-flash-lite", { now, sourceFence });
+  assert.equal(await lite(), 1);
+  // A count that can't be written never costs the person their page.
+  const broken = generation({ countRequest: () => Promise.reject(Error("down")) });
+  assert.equal((await broken.send({ model: "gemini-3.6-flash" })).status, "completed");
 });
 
 test("no other account, and no one without the key, reaches Google", async () => {
@@ -185,6 +358,9 @@ test("the extra models are listed for the founder only", async () => {
       studioOrigin: origin,
       accountBinding: binding(accountId),
       gemini: geminiTesting(settings),
+      readRequests: async () => new Map([["gemini-3.6-flash", 3]]),
+      readLeft: async () => 197,
+      builtIn: [{ id: "gemma", label: "Gemma 4 26B" }],
     });
     return createTestingModelsClient({
       getIdentity: () => ({
@@ -197,14 +373,25 @@ test("the extra models are listed for the founder only", async () => {
     })();
   };
   const models = await list(founder);
-  assert.equal(models.length, 7);
+  assert.equal(models.length, 11);
   assert.deepEqual(models[0], {
     id: "gemini-3.6-flash",
     label: "Gemini 3.6 Flash",
+    perDay: 20,
+    used: 3,
+    left: 197,
     recommended: true,
   });
+  assert.deepEqual(models.at(-1), { id: "gemma", label: "Gemma 4 26B", builtIn: true, used: null });
   assert.deepEqual(await list(customer), []);
   assert.deepEqual(await list(founder, {}), []);
+  // A newer model is neither listed nor run until the setting names it.
+  const settings = { ...env, GEMINI_ADDED_MODELS: undefined };
+  assert.equal((await list(founder, settings)).length, 8);
+  const off = generation({ settings });
+  assert.equal((await off.send({ model: "gemma-4-31b-it" })).status, "invalid_input");
+  assert.equal((await off.send({ model: "antigravity-preview-09-2026" })).status, "invalid_input");
+  assert.deepEqual([...off.calls.google, ...off.calls.reserved], []);
 });
 
 test("Create sends the chosen model once, then returns refinement to the default", async () => {

@@ -12,6 +12,7 @@ const limits = new Set([
   "personal_refine",
   "shared_attempts",
   "shared_compute",
+  "testing_attempts",
 ]);
 const codes = Object.freeze({
   completed: 200,

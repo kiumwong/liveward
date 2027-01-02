@@ -40,6 +40,9 @@ import {
   createBoundEditorGenerationClient,
   createAccountEditorSnapshot,
 } from "../account-generation-client.mjs";
+import { refineOutcomeCopy } from "../refine-presentation.mjs";
+
+export { refineOutcomeCopy };
 
 export const JOIN_ENDPOINTS = Object.freeze({
   config: "/api/studio/config",
@@ -1069,6 +1072,28 @@ export function createMountedBoundGeneration({
       const owner = getOwner();
       if (!same(owner, getIdentity()))
         return freeze({ status: "blocked", reason: "editor_owner_unverified" });
+      // Refine preflight (editor-owned): empty instruction, candidate or
+      // HTML edits pending, no open website, and the 48,000-char outbound
+      // cap each refuse here with their own reason, before dispatch.
+      // Without it they collapsed into editor_changed and the wrapper
+      // told the person to press Create again (founder report, Dec 31).
+      if (kind === "refine" && typeof seam?.refinePreflight === "function") {
+        let preflight = null;
+        try {
+          preflight = seam.refinePreflight();
+        } catch {
+          // A broken preflight fails closed: never dispatch unmeasured.
+          return freeze({ status: "blocked", reason: "editor_changed" });
+        }
+        if (preflight && preflight.ok !== true)
+          return freeze({
+            status: "blocked",
+            reason: typeof preflight.reason === "string" ? preflight.reason : "editor_changed",
+            ...(typeof preflight.outboundLength === "number"
+              ? { outboundLength: preflight.outboundLength }
+              : {}),
+          });
+      }
       let structured = false;
       if (
         kind === "generate" &&
@@ -2670,6 +2695,7 @@ async function bootstrapStudioJoinInner({
     else view?.removeAttribute?.("data-account-check");
   };
   let waitingForAccount = false;
+  let refineSubmitting = false;
   // The account the page last showed as signed in, so a press is never sent as another one.
   let displayedAccountRef = null;
   // Waits for an account check that is already running (none before the lifecycle starts).
@@ -2686,11 +2712,76 @@ async function bootstrapStudioJoinInner({
     });
   };
   const submit = async (kind, inspiration) => {
+    const isRefine = kind === "refine";
+    // Refine outcomes are presented in the Refine panel itself, never
+    // only in the Create status line, and never by focusing Create.
+    const showRefine = (note) => {
+      const el = doc.getElementById?.("refineError");
+      if (el) el.textContent = note;
+      live.announce(note);
+    };
     if (!appSeam) {
-      live.announce("Sign in with a verified account to generate your site.");
+      if (isRefine) showRefine(refineOutcomeCopy({ status: "blocked", reason: "seam_missing" }));
+      else live.announce("Sign in with a verified account to generate your site.");
       return freeze({ status: "blocked", reason: "seam_missing" });
     }
-    if (creatingFromPrompt || waitingForAccount) return freeze({ status: "local_busy" });
+    if (isRefine && refineSubmitting) {
+      showRefine(refineOutcomeCopy({ status: "local_busy" }));
+      return freeze({ status: "local_busy" });
+    }
+    if (creatingFromPrompt || waitingForAccount) {
+      if (isRefine)
+        showRefine(
+          "Another operation is already running. Wait for it to finish, then preview the refinement.",
+        );
+      return freeze({ status: "local_busy" });
+    }
+    // Progress + double-submit fence for refinement: the editor mirrors
+    // in-flight state so renders cannot re-enable the button mid-flight,
+    // and the instruction is locked so typing cannot silently void the
+    // candidate fingerprint.
+    let refineFocusBack = false;
+    const finishRefine = (r) => {
+      refineSubmitting = false;
+      if (typeof appSeam.setRefineInFlight === "function") appSeam.setRefineInFlight(false);
+      else {
+        const btn = doc.getElementById?.("refine");
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Preview refinement";
+        }
+        const input = doc.getElementById?.("refineInput");
+        if (input) input.disabled = false;
+        appSeam.refreshRefineReadiness?.();
+      }
+      if (r.status === "ok") {
+        const el = doc.getElementById?.("refineError");
+        if (el) el.textContent = "";
+        live.announce("Refinement ready to review");
+      } else {
+        showRefine(refineOutcomeCopy(r));
+        if (r.reason === "empty_instruction") doc.getElementById?.("refineInput")?.focus?.();
+        else if (refineFocusBack) doc.getElementById?.("refine")?.focus?.();
+      }
+      return r;
+    };
+    if (isRefine) {
+      refineSubmitting = true;
+      refineFocusBack = doc.activeElement === doc.getElementById?.("refine");
+      const el = doc.getElementById?.("refineError");
+      if (el) el.textContent = "";
+      if (typeof appSeam.setRefineInFlight === "function") appSeam.setRefineInFlight(true);
+      else {
+        const btn = doc.getElementById?.("refine");
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "Refining…";
+        }
+        const input = doc.getElementById?.("refineInput");
+        if (input) input.disabled = true;
+      }
+      live.announce("Refining your website…");
+    }
     const say = (note) => {
       live.announce(note);
       // #creationHint lives inside the collapsed options panel, so it is never seen.
@@ -2712,23 +2803,31 @@ async function bootstrapStudioJoinInner({
             if (statusLine) statusLine.textContent = checking;
           },
         });
+      } catch {
+        account = { ok: false, reason: "account_check_pending" };
       } finally {
         waitingForAccount = false;
       }
       if (!account.ok) {
+        const refused = freeze({ status: "blocked", reason: account.reason, counted: false });
+        if (isRefine) return finishRefine(refused);
         say(
           account.reason === "account_changed"
             ? "Your account changed, so nothing was sent. Check you're signed in as the right account, then press Create again."
             : "We couldn't check your account yet, so nothing was sent. Press Create again in a moment.",
         );
         // Nothing left the page, so the landing never reports this attempt as unconfirmed.
-        return freeze({ status: "blocked", reason: account.reason, counted: false });
+        return refused;
       }
       if (statusLine?.textContent === checking) statusLine.textContent = "";
     }
     newWebsiteRunning = kind === "generate" && !openWebsiteHasSavedPage();
     try {
-      return await runSubmit(kind, inspiration, say);
+      const r = await runSubmit(kind, inspiration, say);
+      return isRefine ? finishRefine(r) : r;
+    } catch {
+      if (!isRefine) throw new Error("generation_submit_failed");
+      return finishRefine(freeze({ status: "unknown", reason: "outcome_unconfirmed" }));
     } finally {
       newWebsiteRunning = false;
     }
@@ -2801,17 +2900,14 @@ async function bootstrapStudioJoinInner({
       }
     }
     // Anything still blocked with no copy used to be silent: say what to do,
-    // visibly, and move focus to the create box.
-    if (noWebsiteOpen(r)) {
+    // visibly, and move focus to the create box. Generate only — a refine
+    // failure is explained in the Refine panel below, with its real
+    // reason, and focus never jumps to Create.
+    if (kind !== "refine" && noWebsiteOpen(r)) {
       say("Create or open a website in your workspace first, then press Create again.");
       mount.focusCreateWebsite?.();
       return r;
     }
-    if (r.status === "ok")
-      live.announce(
-        kind === "refine" ? "Refinement ready to review" : "Your site is ready to review",
-      );
-    if (r.status !== "ok" && r.copy) live.announce(r.copy);
     if (r.status === "limit")
       quotaAdapter.renderOutcome({
         status: "limit",
@@ -2822,6 +2918,9 @@ async function bootstrapStudioJoinInner({
               ? "personal_refine"
               : "personal_generate",
       });
+    if (kind === "refine") return r;
+    if (r.status === "ok") live.announce("Your site is ready to review");
+    if (r.status !== "ok" && r.copy) live.announce(r.copy);
     return r;
   };
   // Intercept the actual page buttons in capture phase so the legacy
@@ -3203,7 +3302,8 @@ export function createCreationContract({
       const box = doc?.getElementById?.("model");
       if (box) {
         for (const o of [...box.options]) if (o.dataset.testing) o.remove();
-        for (const { id, label } of models) {
+        for (const { id, label, builtIn } of models) {
+          if (builtIn) continue; // already in the list; it only carries a count
           const o = doc.createElement("option");
           o.value = id;
           o.textContent = label;
