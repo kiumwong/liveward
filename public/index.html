@@ -905,11 +905,11 @@
                 ></textarea>
                 <p id="unsavedRefine" class="hint" hidden>Edited — refinement not yet submitted.</p>
                 <button id="refine" type="button" disabled>Preview refinement</button>
+                <p id="refineHint" class="hint" role="status"></p>
                 <p id="refineError" class="error" role="alert"></p>
                 <p class="hint">
-                  Refinement creates a candidate you preview first. Nothing changes until you apply
-                  it. Refinement applies to the whole website; section-scoped refinement isn't
-                  available yet.
+                  Section-scoped refinement isn't available yet — refinement applies to the whole
+                  website.
                 </p>
                 <div id="candidatePanel" hidden>
                   <p id="candidateLabel" role="status">
@@ -972,9 +972,11 @@
                 <p class="hint">
                   Photos and images you add here stay in this browser while you edit: AI refinements
                   get a placeholder instead, and the image is put back in the result. The photo's
-                  description is sent so the AI knows what belongs there. Images you paste into the
-                  HTML yourself (for example in CSS) are sent as written. Everything is included
-                  when you export or publish. Document limit: 160,000 characters.
+                  description is sent so the AI knows what belongs there. Embedded images you paste
+                  into the HTML yourself (for example in CSS or srcset) are also held back and put
+                  back in the result. Everything is included when you export or publish. Document
+                  limit: 160,000 characters; AI refinement limit: 48,000 characters after embedded
+                  images are held back.
                 </p>
               </div>
             </details>

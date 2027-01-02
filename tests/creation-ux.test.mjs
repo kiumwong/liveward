@@ -16,6 +16,12 @@ import {
 } from "../public/feature-labels.js";
 import { listCuratedPhotos, replaceWithUpload, swapCuratedPhoto } from "../public/photo-swap.js";
 import { uploadBudgetChars } from "../public/lw-photo-upload.mjs";
+import {
+  REFINE_HTML_MAX,
+  isSectionBasedHtml,
+  refineOutcomeCopy,
+  refineReadiness,
+} from "../public/refine-presentation.mjs";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
   /^import[^\n]+\n/gm,
@@ -184,6 +190,10 @@ function studio(
     stripCuratedPhotos: (html) => ({ html, stripped: [] }),
     holdLocalImages,
     restoreLocalImages,
+    REFINE_HTML_MAX,
+    isSectionBasedHtml,
+    refineOutcomeCopy,
+    refineReadiness,
     listCuratedPhotos,
     swapCuratedPhoto,
     replaceWithUpload,
