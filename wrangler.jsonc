@@ -2,6 +2,9 @@
   "name": "liveward",
   "main": "src/worker.mjs",
   "compatibility_date": "2026-03-24",
+  // Keeps a Durable Object in memory while its own requests and timers run. The
+  // default from compatibility date 2026-10-01; needed explicitly before it.
+  "compatibility_flags": ["durable_object_io_tasks_prevent_eviction"],
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -62,6 +65,15 @@
       "migrations_dir": "form-replies-migrations",
     },
   ],
+  // One object per Create, for bringing a finished website back after a reload
+  // (#245). No route uses it yet. The migration is one-way: once deployed, the
+  // Worker cannot be rolled back to a version from before it.
+  "durable_objects": {
+    "bindings": [{ "name": "GENERATIONS", "class_name": "GenerationObject" }],
+    // Lets a running Create or a held website finish before new code replaces it.
+    "code_update_strategy": { "mode": "deferred", "max_delay": 1200 },
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GenerationObject"] }],
   // Hourly sign-in cleanup (src/auth/public-oauth-retention.mjs), gated by
   // PUBLIC_AUTH_CLEANUP_ENABLED. Each deployment resets the live schedules to
   // this list. Account closure schedules stay out until separately approved.

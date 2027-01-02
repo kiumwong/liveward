@@ -28,6 +28,14 @@ Every deployment resets the live schedules to that list, so a trigger removed in
 
 A successful scheduled event is not proof of deletion, because disabled cleanup also returns normally. After a deployment, confirm the trigger is listed, a run succeeded, and the aggregate count of sign-in challenges older than 25 hours that no sign-in flow references is zero.
 
+## Generation Durable Object
+
+`wrangler.jsonc` declares one Durable Object class, `GenerationObject`, bound as `GENERATIONS` (#245). It is SQLite-backed, the only kind Workers Free offers. No route uses it yet, so it receives no requests and costs nothing.
+
+**Its first deployment is one-way.** Cloudflare refuses to roll a Worker back to a version from before a Durable Object class was added ([rollback limits](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#bindings)). From then on, undo an older release by reverting its commit and deploying again; a dashboard rollback works only to this deployment or a later one. That is why the class ships alone. When reverting, keep the class export in `src/worker.mjs`, its file, the `durable_objects` block and the `migrations` list exactly as deployed, even if the reverted commit is the one that added them. Wrangler compares the live `v1` tag with that list and sends the migration only when it is new, so such a deployment creates and deletes nothing. `npx wrangler deploy` applies the migration; `wrangler versions upload` cannot. Never edit or remove the `v1` migration entry.
+
+After that deployment, confirm in the dashboard that the Worker lists the `GENERATIONS` binding, then run the smoke check below and record the new version as the earliest rollback target.
+
 ## Smoke check
 
 Run `npm run smoke -- https://liveward.liveward-studio.workers.dev/` after a deployment. No token needed. It checks health, asset routes and the Studio security headers (`nosniff`, `frame-ancestors 'none'`), that health reports feature switches only as booleans, that `/api/auth/session` without a cookie is signed out with no capabilities, the effective default model endpoint, and that a tokenless publish and generate are both refused (401) before any quota is charged. Pass `--expect-guest off` (or `on`) to check the guest generation switch. To verify a specific release with GET requests only, pass the expected model and actual package version from the reviewed release:
