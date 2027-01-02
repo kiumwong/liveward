@@ -20,6 +20,11 @@ export function createPaletteClientBridge({
   reopenWaitMs = 100,
   reopenAttempts = 30,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  // Live owner/head identity for the open project, captured before
+  // the first reopen attempt and re-read before every retry; any
+  // move (project switch, account exit, head advance) cancels the
+  // retry. Returns a comparable string or null when unverified.
+  currentIdentity = null,
 } = {}) {
   if (
     !adapter ||
@@ -62,18 +67,32 @@ export function createPaletteClientBridge({
       // the rolling working-draft bind, whose read holds the adapter
       // lock, and canonical-saved fires before that read settles. The
       // palette mount then hit save_in_flight and rendered a generic
-      // load failure with blank controls. adapter.open refuses before
-      // reselecting the project, so waiting and retrying the read-only
-      // reopen is side-effect free; it stays bounded and fail-closed,
-      // and a real save still surfaces its own result afterwards.
+      // load failure with blank controls, so the reopen waits out the
+      // transient lock, bounded and fail-closed.
+      // Second HOLD: that wait is NOT side-effect free on its own. If
+      // the user moves from project A to B while the retry sleeps, an
+      // unfenced retry reselects A in the shared adapter and B's next
+      // save is refused wrong_editor. Capture the adapter selection
+      // token and the live owner/head identity before the first
+      // attempt and fence every retry to both; any move cancels the
+      // retry without invoking adapter.open again. Without a token
+      // there is no retry at all.
+      const token =
+        typeof adapter.selectionToken === "function" ? adapter.selectionToken(projectId) : null;
+      const identity = typeof currentIdentity === "function" ? currentIdentity(projectId) : null;
+      const identityRequired = typeof currentIdentity === "function";
       let result = await adapter.open(projectId, { paint: false });
       for (
         let attempt = 0;
         result?.reason === "save_in_flight" && attempt < reopenAttempts;
         attempt++
       ) {
+        if (!token || (identityRequired && !identity)) break;
         await sleep(reopenWaitMs);
-        result = await adapter.open(projectId, { paint: false });
+        if (identityRequired && currentIdentity(projectId) !== identity)
+          return { status: "stale_selection" };
+        result = await adapter.open(projectId, { paint: false, selectionToken: token });
+        if (result?.reason === "stale_selection") return { status: "stale_selection" };
       }
       if (result?.action === "accept" && result.reason === "ok" && result.project)
         return {

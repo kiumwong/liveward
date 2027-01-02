@@ -2456,7 +2456,23 @@ export function createStudioMount({
         });
       try {
         const Event = doc?.defaultView?.CustomEvent ?? globalThis.CustomEvent;
-        doc?.dispatchEvent?.(new Event("liveward:canonical-saved"));
+        // Detail lets listeners clear generation protection only for
+        // this verified confirmed Save (Dot HOLD #347, second round):
+        // headSaved is set only on result.kind === "saved" for the
+        // still-current selection/identity/head checked above, never
+        // on unknown, error, or unverified outcomes.
+        doc?.dispatchEvent?.(
+          new Event("liveward:canonical-saved", {
+            detail: Object.freeze({
+              confirmed: true,
+              firstSave: head.revisionId === null && head.draftVersion === 0,
+              projectId: savedHead.projectId,
+              revisionId: savedHead.revisionId,
+              draftVersion: savedHead.draftVersion,
+              accountRef: canonicalOwner?.accountRef ?? binding.accountRef ?? null,
+            }),
+          }),
+        );
       } catch {
         /* a listener failure never changes the Save result */
       }

@@ -305,6 +305,36 @@ export async function fetchIdentity(fetchFn, now = Date.now()) {
 // Canonical clients fence on identity-epoch shape {status:"active",
 // epoch>=1, accountRef, expiresAt}; epoch 0 is the signed-out sentinel.
 // The holder mints a new epoch only when the displayed binding changes.
+// Dot HOLD #347 (second round): generation protection
+// (unsavedDraftProject) is cleared only by a verified confirmed
+// canonical first Save for the same current account/project/head.
+// Unknown, error, unverified, stale, or detail-less events never
+// clear it; genuinely newer edits stay guarded by
+// readCanonicalDirty in the palette isDirty signal.
+export function confirmedFirstSaveClearsDraftProtection({
+  detail,
+  unsavedDraftProject,
+  currentProjectId,
+  accountRef,
+  head,
+} = {}) {
+  return (
+    detail?.confirmed === true &&
+    detail.firstSave === true &&
+    typeof detail.projectId === "string" &&
+    detail.projectId !== "" &&
+    unsavedDraftProject === detail.projectId &&
+    currentProjectId === detail.projectId &&
+    typeof detail.accountRef === "string" &&
+    detail.accountRef !== "" &&
+    accountRef === detail.accountRef &&
+    head?.projectId === detail.projectId &&
+    head.revisionId === detail.revisionId &&
+    head.draftVersion === detail.draftVersion &&
+    head.accountRef === detail.accountRef
+  );
+}
+
 export function createIdentityHolder(initial = null) {
   let epoch = 0;
   let current = null;
@@ -2418,6 +2448,28 @@ async function bootstrapStudioJoinInner({
       return false;
     }
   };
+  // The workspace Save bypasses the legacy saveClient.save wrapper
+  // that used to clear unsavedDraftProject, so clear it here on the
+  // verified confirmed first Save the mount reports; otherwise the
+  // palette dirty banner can never clear after a first Save.
+  doc.addEventListener?.("liveward:canonical-saved", (event) => {
+    let currentProjectId = null;
+    try {
+      currentProjectId = appSeam?.getCurrentProjectId?.() ?? null;
+    } catch {
+      currentProjectId = null;
+    }
+    if (
+      confirmedFirstSaveClearsDraftProtection({
+        detail: event?.detail,
+        unsavedDraftProject,
+        currentProjectId,
+        accountRef: identityHolder.get()?.accountRef ?? null,
+        head: mount.readCanonicalHead?.() ?? null,
+      })
+    )
+      unsavedDraftProject = null;
+  });
   const holdLifecycle = () => {
     lifecycleHolds += 1;
     let released = false;
@@ -2449,7 +2501,28 @@ async function bootstrapStudioJoinInner({
       getAccountRef: () => identityHolder.get()?.accountRef ?? null,
       createPaletteStudio,
       mountPalettePanel,
-      client: createPaletteClientBridge({ adapter: sharedAdapter }),
+      client: createPaletteClientBridge({
+        adapter: sharedAdapter,
+        // Owner/head fence for the bridge's save_in_flight retry: any
+        // project switch, account exit, or head move cancels it.
+        currentIdentity: (projectId) => {
+          const head = mount.readCanonicalHead?.() ?? null;
+          const accountRef = identityHolder.get()?.accountRef ?? null;
+          let currentProjectId = null;
+          try {
+            currentProjectId = appSeam?.getCurrentProjectId?.() ?? null;
+          } catch {
+            currentProjectId = null;
+          }
+          return head &&
+            accountRef &&
+            head.accountRef === accountRef &&
+            head.projectId === projectId &&
+            currentProjectId === projectId
+            ? `${accountRef}|${head.projectId}|${head.revisionId}|${head.draftVersion}`
+            : null;
+        },
+      }),
       onPreviewFrame: (html) => {
         const frame = doc.getElementById?.("preview");
         if (frame) frame.srcdoc = html ?? appSeam?.getHtml?.() ?? "";

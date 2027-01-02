@@ -729,6 +729,25 @@ export function createCanonicalAdapter({
       }
     },
     head: (projectId) => heads.get(projectId) ?? null,
+    // Selection-bound reopen fence (Dot HOLD #347, second round): a
+    // caller that must wait and retry a read-only reopen captures this
+    // token first and passes it back to open(); if the user moved to
+    // another project, signed out, or the head moved meanwhile, the
+    // retry is discarded before it can reselect the stale project.
+    selectionToken: (projectId) => {
+      const head = heads.get(projectId) ?? null;
+      return Object.freeze({
+        selection,
+        selectedProject,
+        identityGen,
+        leaseGen,
+        fenced,
+        closed,
+        projectId,
+        revisionId: head?.revisionId ?? null,
+        draftVersion: head?.draftVersion ?? null,
+      });
+    },
     isUnknown: (projectId) => unknown.has(projectId),
     // #69 head-update port: a validated section Apply/Undo receipt
     // (section-api-adapter already proved draftVersion = base + 1)
@@ -807,8 +826,24 @@ export function createCanonicalAdapter({
         return { ...mapStatus("stale_history"), projects: null };
       return adapted;
     },
-    async open(projectId, { paint = true } = {}) {
+    async open(projectId, { paint = true, selectionToken = null } = {}) {
       if (!isId(projectId)) return { action: "blocked", reason: "invalid", project: null };
+      if (selectionToken !== null) {
+        const head = heads.get(projectId) ?? null;
+        if (
+          typeof selectionToken !== "object" ||
+          selectionToken.selection !== selection ||
+          selectionToken.selectedProject !== selectedProject ||
+          selectionToken.identityGen !== identityGen ||
+          selectionToken.leaseGen !== leaseGen ||
+          selectionToken.fenced !== fenced ||
+          selectionToken.closed !== closed ||
+          selectionToken.projectId !== projectId ||
+          selectionToken.revisionId !== (head?.revisionId ?? null) ||
+          selectionToken.draftVersion !== (head?.draftVersion ?? null)
+        )
+          return { action: "discard", reason: "stale_selection", project: null };
+      }
       if (inFlight.has(projectId))
         return { action: "blocked", reason: "save_in_flight", project: null };
       const opening = ++selection;

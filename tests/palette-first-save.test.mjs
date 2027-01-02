@@ -19,10 +19,12 @@ test("palette mounts on first in-editor Save without a reopen", () => {
 
 test("mounted palette is not reopened on later saves (wrong_editor guardrail)", () => {
   const join = read("public/join/studio-join.mjs");
-  // Exactly two canonical-saved listeners: Sections (unconditional)
-  // and palette (mounted-guarded). No unconditional palette sync.
+  // Exactly three canonical-saved listeners: Sections
+  // (unconditional), generation-protection clearing (verified
+  // confirmed first Save only), and palette (mounted-guarded). No
+  // unconditional palette sync.
   const listeners = join.match(/liveward:canonical-saved/g) ?? [];
-  assert.equal(listeners.length, 2);
+  assert.equal(listeners.length, 3);
   assert.doesNotMatch(join, /canonical-saved", \(\) => \{\s*paletteStudioHost\.sync/);
   // Mounted palette only refreshes its dirty banner on a later Save;
   // it is never reopened there.
@@ -36,4 +38,63 @@ test("Design hint is truthful about in-editor colour editing", () => {
     /The colour panel then opens\s+here; changes preview first, then Apply and save\./,
   );
   assert.doesNotMatch(html, /then open it from My websites/);
+});
+
+import { confirmedFirstSaveClearsDraftProtection } from "../public/join/studio-join.mjs";
+
+test("generation protection clears only on verified confirmed first Save (Dot second HOLD)", () => {
+  const detail = {
+    confirmed: true,
+    firstSave: true,
+    projectId: "project-a",
+    revisionId: "rev-1",
+    draftVersion: 1,
+    accountRef: "account-a",
+  };
+  const base = {
+    detail,
+    unsavedDraftProject: "project-a",
+    currentProjectId: "project-a",
+    accountRef: "account-a",
+    head: {
+      projectId: "project-a",
+      revisionId: "rev-1",
+      draftVersion: 1,
+      accountRef: "account-a",
+    },
+  };
+  assert.equal(confirmedFirstSaveClearsDraftProtection(base), true);
+  // Detail-less, unknown/error-shaped, and non-first-Save events
+  // never clear protection.
+  assert.equal(confirmedFirstSaveClearsDraftProtection({ ...base, detail: undefined }), false);
+  assert.equal(
+    confirmedFirstSaveClearsDraftProtection({ ...base, detail: { ...detail, confirmed: false } }),
+    false,
+  );
+  assert.equal(
+    confirmedFirstSaveClearsDraftProtection({ ...base, detail: { ...detail, firstSave: false } }),
+    false,
+  );
+  // Same-account project switch, account switch, and head move all
+  // keep protection.
+  assert.equal(
+    confirmedFirstSaveClearsDraftProtection({ ...base, currentProjectId: "project-b" }),
+    false,
+  );
+  assert.equal(
+    confirmedFirstSaveClearsDraftProtection({ ...base, accountRef: "account-b" }),
+    false,
+  );
+  assert.equal(
+    confirmedFirstSaveClearsDraftProtection({
+      ...base,
+      head: { ...base.head, revisionId: "rev-2", draftVersion: 2 },
+    }),
+    false,
+  );
+  assert.equal(
+    confirmedFirstSaveClearsDraftProtection({ ...base, unsavedDraftProject: "project-b" }),
+    false,
+  );
+  assert.equal(confirmedFirstSaveClearsDraftProtection({ ...base, head: null }), false);
 });

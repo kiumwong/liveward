@@ -9,6 +9,7 @@ import test from "node:test";
 import { createPaletteStudio, mountPalettePanel } from "../public/join/palette-studio.mjs";
 import { createPaletteClientBridge } from "../public/join/palette-client-bridge.mjs";
 import { createPaletteStudioHost } from "../public/join/palette-studio-host.mjs";
+import { createCanonicalAdapter } from "../public/canonical-adapter.mjs";
 
 const ACCOUNT = `w1_${"a".repeat(43)}`;
 const PROJECT = "11111111-1111-4111-8111-111111111111";
@@ -106,6 +107,7 @@ function makeHarness({ signal = true, structured = false, dirty = false, onOpen 
   const server = { revisionId: `rev-${++seq}`, draftVersion: 1, html: docHtml() };
   const calls = { open: 0, save: 0, check: 0, frame: [], heads: [] };
   const adapter = {
+    selectionToken: (projectId) => ({ projectId }),
     async open(projectId, { paint } = {}) {
       calls.open++;
       onOpen?.();
@@ -308,7 +310,7 @@ test("studio-join injects the real palette module on the section signal", () => 
     /import \{ createPaletteStudio, mountPalettePanel \} from "\.\/palette-studio\.mjs";/,
   );
   assert.match(join, /createPaletteStudioHost\(\{/);
-  assert.match(join, /createPaletteClientBridge\(\{ adapter: sharedAdapter \}\)/);
+  assert.match(join, /createPaletteClientBridge\(\{\s*adapter: sharedAdapter,/);
   assert.match(join, /advanceCanonicalHeadFromPaletteReceipt/);
   assert.match(
     join,
@@ -400,6 +402,7 @@ test("bridge reopen waits out the rolling-bind lock after first Save (Dot HOLD #
   // state must surface instead of a generic load failure.
   let opens = 0;
   const structured = {
+    selectionToken: (projectId) => ({ projectId }),
     open: async () => {
       opens++;
       return opens < 3
@@ -419,6 +422,7 @@ test("bridge reopen waits out the rolling-bind lock after first Save (Dot HOLD #
   // Eligible token page behind the same transient lock loads its values.
   let eligibleOpens = 0;
   const eligible = {
+    selectionToken: (projectId) => ({ projectId }),
     open: async () => {
       eligibleOpens++;
       return eligibleOpens < 2
@@ -442,6 +446,7 @@ test("bridge reopen waits out the rolling-bind lock after first Save (Dot HOLD #
   // A lock that never settles stays bounded and fail-closed.
   let stuckOpens = 0;
   const stuck = {
+    selectionToken: (projectId) => ({ projectId }),
     open: async () => {
       stuckOpens++;
       return { action: "blocked", reason: "save_in_flight", project: null };
@@ -456,4 +461,82 @@ test("bridge reopen waits out the rolling-bind lock after first Save (Dot HOLD #
   }).reopen(PROJECT);
   assert.deepEqual(refused, { status: "save_in_flight" });
   assert.equal(stuckOpens, 3);
+});
+
+test("held rolling read A-to-B: palette retry never reselects A (Dot second HOLD #347)", async () => {
+  const A = "11111111-1111-4111-8111-111111111111";
+  const B = "22222222-2222-4222-8222-222222222222";
+  const RA = "33333333-3333-4333-8333-333333333333";
+  const RB = "44444444-4444-4444-8444-444444444444";
+  const RB2 = "55555555-5555-4555-8555-555555555555";
+  let finishRead;
+  let reading = false;
+  const reopened = [];
+  const client = {
+    reopen: async (projectId) => {
+      reopened.push(projectId);
+      const isA = projectId === A;
+      return {
+        status: "ok",
+        project: {
+          id: projectId,
+          title: isA ? "A" : "B",
+          draftVersion: 1,
+          revisionId: isA ? RA : RB,
+          revision: {
+            id: "rev-" + (isA ? RA : RB),
+            documentContractVersion: 1,
+            html: docHtml(),
+          },
+        },
+      };
+    },
+    readRolling: async () => {
+      reading = true;
+      return new Promise((resolve) => {
+        finishRead = resolve;
+      });
+    },
+    save: async () => ({
+      status: "confirmed",
+      revisionId: RB2,
+      draftVersion: 2,
+      contentHash: "a".repeat(64),
+    }),
+    check: async () => ({ status: "no_pending_operation" }),
+  };
+  const adapter = createCanonicalAdapter({
+    flags: { workspaceMountEnabled: true, canonicalClientEnabled: true },
+    captureClient: async () => ({
+      client,
+      contextIsCurrent: () => true,
+      close: async () => {},
+    }),
+    rollingAutosave: true,
+  });
+  assert.equal((await adapter.open(A, { paint: false })).reason, "ok");
+  const heldRead = adapter.readRolling(A);
+  while (!reading) await new Promise((r) => setTimeout(r, 1));
+  // Palette reopen of A hits save_in_flight and sleeps before retrying.
+  let releaseSleep;
+  const bridge = createPaletteClientBridge({
+    adapter,
+    sleep: () =>
+      new Promise((resolve) => {
+        releaseSleep = resolve;
+      }),
+  });
+  const reopening = bridge.reopen(A);
+  while (!releaseSleep) await new Promise((r) => setTimeout(r, 1));
+  // User moves to B while the retry sleeps; held A read then settles.
+  assert.equal((await adapter.open(B, { paint: false })).reason, "ok");
+  finishRead({ status: "ok", rolling: null });
+  assert.deepEqual(await heldRead, { status: "session_changed" });
+  releaseSleep();
+  assert.deepEqual(await reopening, { status: "stale_selection" });
+  // A was never reopened after the move, so B is still selected and
+  // its next save is not refused wrong_editor; no write was lost.
+  assert.deepEqual(reopened, [A, B]);
+  const saved = await adapter.save(B, docHtml(), { baseRevisionId: RB, draftVersion: 1 });
+  assert.equal(saved.kind, "saved");
 });
