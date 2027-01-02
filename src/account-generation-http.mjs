@@ -1,6 +1,7 @@
 // Signed-in account generation, mounted through the account workspace router.
 // No pilot bearer, legacy reserveGeneration, provider fallback or schema here.
 import { geminiFailure, geminiModel, TESTING_UNITS } from "./gemini-testing.mjs";
+import { librarySectionable } from "../public/section-library.mjs";
 import {
   completeDocument,
   inspectAccountGenerationRequest,
@@ -100,7 +101,7 @@ function prepare(
       (structuredGeneration !== true ||
         body.structured !== true ||
         body.html != null ||
-        (Array.isArray(body.libraryFeatures) && body.libraryFeatures.length > 0))) ||
+        (body.libraryFeatures !== undefined && !librarySectionable(body.libraryFeatures)))) ||
     (body.allowExternalFallback !== undefined && body.allowExternalFallback !== false) ||
     typeof body.prompt !== "string" ||
     !body.prompt.trim() ||
@@ -124,9 +125,8 @@ function prepare(
     if (html !== null && (!completeDocument(html) || html.length > 48000))
       return { status: "invalid_input" };
     const structured = body.structured === true;
-    if (structured && library.length) return { status: "invalid_input" };
     const messages = structured
-      ? sectionMessages(body.prompt, evidenceContext(references), photoOptions)
+      ? sectionMessages(body.prompt, evidenceContext(references), photoOptions, library)
       : generationMessages(
           body.prompt,
           html,
