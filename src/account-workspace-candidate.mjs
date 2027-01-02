@@ -10,6 +10,8 @@ import {
   GENERATION_STATUS_PATH,
 } from "./account-generation-status.mjs";
 import { createTestingModelsHttp, geminiTesting, MODELS_PATH } from "./gemini-testing.mjs";
+import { MODELS } from "./generation.mjs";
+import { countModelRequest, readModelRequests } from "./model-usage.mjs";
 import { createAccountQuotaHttp } from "./account-quota-http.mjs";
 import {
   ACCOUNT_PHOTO_PATH,
@@ -121,6 +123,8 @@ export function createAccountWorkspaceCandidateRouter({
           studioOrigin,
           accountBinding,
           gemini: geminiTesting(env),
+          readRequests: () => readModelRequests(env.DB.withSession("first-primary")),
+          builtIn: Object.entries(MODELS).map(([id, { label }]) => ({ id, label })),
         })(request);
       }
       if (reference || photo) {
@@ -177,6 +181,7 @@ export function createAccountWorkspaceCandidateRouter({
           forms: canPublish && publishing.forms === true,
           photos: studioPhotoInspirationEnabled(env),
           gemini: geminiTesting(env),
+          countRequest: (id) => countModelRequest(env.DB, id),
           waitUntil: ctx?.waitUntil ? (work) => ctx.waitUntil(work) : undefined,
         })(request);
       }

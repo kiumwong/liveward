@@ -3109,7 +3109,8 @@ export function createCreationContract({
       const box = doc?.getElementById?.("model");
       if (box) {
         for (const o of [...box.options]) if (o.dataset.testing) o.remove();
-        for (const { id, label } of models) {
+        for (const { id, label, builtIn } of models) {
+          if (builtIn) continue; // already in the list; it only carries a count
           const o = doc.createElement("option");
           o.value = id;
           o.textContent = label;

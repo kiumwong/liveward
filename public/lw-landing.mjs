@@ -164,7 +164,7 @@ export function mountLanding({
     const option = [...modelSelect.options].find((o) => o.value === wantedModel);
     modelSelect.value = option ? wantedModel : "auto";
     modelHint.textContent = option?.dataset.testing
-      ? "For your testing only, on Google’s free tier. Google may use what you send to improve its products, and people may read it, so leave out personal or confidential details."
+      ? "For your testing only, on Google’s free tier. Google may use what you send to improve its products, and people may read it, so leave out personal or confidential details. Counts include every request Liveward sent today and restart at midnight Pacific time."
       : usualModelHint;
   };
   // Models only this account may use. Asked again at every account check; the same
@@ -174,11 +174,29 @@ export function mountLanding({
     if (!modelSelect) return;
     const request = ++modelRequest;
     const show = (models) => {
-      for (const o of [...modelSelect.options]) if (o.dataset.testing) o.remove();
-      for (const { id, label, recommended } of models) {
+      for (const o of [...modelSelect.options]) {
+        if (o.dataset.testing) o.remove();
+        else if (o.dataset.label) o.textContent = o.dataset.label;
+      }
+      for (const { id, label, recommended, builtIn, used, perDay } of models) {
+        const count = !Number.isInteger(used)
+          ? ""
+          : Number.isInteger(perDay)
+            ? ` · ${Math.max(0, perDay - used).toLocaleString("en-US")} of ${perDay.toLocaleString("en-US")} left`
+            : ` · ${used.toLocaleString("en-US")} used today`;
+        if (builtIn) {
+          const own = [...modelSelect.options].find(
+            (o) => o.value === id || (o.dataset.label ?? o.textContent) === "Default · " + label,
+          );
+          if (own) {
+            own.dataset.label ??= own.textContent;
+            own.textContent = own.dataset.label + count;
+          }
+          continue;
+        }
         const o = doc.createElement("option");
         o.value = id;
-        o.textContent = label + (recommended ? " · Recommended" : "");
+        o.textContent = label + (recommended ? " · Recommended" : "") + count;
         o.dataset.testing = "true";
         modelSelect.append(o);
       }
@@ -189,6 +207,11 @@ export function mountLanding({
     if (request !== modelRequest) return;
     show(models);
   }
+  // After a Create, show the request it used.
+  const recountModels = () => {
+    if ([...(modelSelect?.options ?? [])].some((o) => o.dataset?.testing))
+      void refreshTestingModels(true);
+  };
   const briefFingerprint = () =>
     JSON.stringify({
       brief: brief.value,
@@ -2220,6 +2243,13 @@ export function mountLanding({
           copy: "We couldn't check your remaining allowance. Creating will confirm it first.",
         };
       }
+      // Founder testing models have their own daily cap, which the server checks.
+      if (view?.known && modelSelect?.selectedOptions?.[0]?.dataset.testing)
+        view = {
+          known: true,
+          canGenerate: true,
+          copy: "This model uses your AI Studio testing allowance, not today’s shared one.",
+        };
       if (!view || typeof view.copy !== "string" || !view.copy)
         view = {
           known: false,
@@ -2439,6 +2469,7 @@ export function mountLanding({
           for (const t of progressTimers) globalThis.clearTimeout?.(t);
           progressTimers = [];
           creating = false;
+          recountModels();
           start.removeAttribute("aria-busy");
           sync();
         }
@@ -2506,6 +2537,7 @@ export function mountLanding({
         announce("That didn't generate. Your idea is kept.", "error");
     } finally {
       creating = false;
+      recountModels();
       start.removeAttribute("aria-busy");
       sync();
       if (sameIdentity(identityKeyNow(), dispatchedIdentityKey)) start.focus();
