@@ -1,4 +1,4 @@
-// Google AI Studio's free models (Gemini and Gemma), for the founder's own testing only
+// Google AI Studio's free models (Gemini, Gemma and the Antigravity agent), for the founder's own testing only
 // (founder request, Jan 1, 2027). Google may use what is sent to a free model
 // to improve its products and people may read it, and the free tier may not
 // serve users in the EEA, Switzerland or the UK. So no customer reaches these:
@@ -10,6 +10,9 @@ import { founderAllowanceAccount } from "./founder-personal-allowance.mjs";
 export const MODELS_PATH = "/api/workspace/models";
 const API = "https://generativelanguage.googleapis.com/v1beta/";
 const TIMEOUT_MS = 170_000;
+const AGENT_MAX_TOKENS = 90_000; // under its free 100,000 tokens a minute
+const AGENT_CHECK_MS = 10_000;
+const AGENT_CHECKS = 30; // five minutes, and few enough requests for one Worker call
 const MAX_RESPONSE_CHARS = 1_048_576;
 
 // Every model with a free tier that writes text, from Google's pricing page on
@@ -41,9 +44,10 @@ export const GEMINI_MODELS = Object.freeze([
   model("gemini-3-flash-preview", "Gemini 3 Flash Preview", 20),
   model("gemma-4-31b-it", "Gemma 4 31B", 14400),
   model("gemma-4-26b-a4b-it", "Gemma 4 26B (AI Studio)", 14400),
+  model("antigravity-preview-09-2026", "Antigravity agent", 100),
 ]);
 
-const ADDED = new Set(["gemma-4-31b-it", "gemma-4-26b-a4b-it"]);
+const ADDED = new Set(["gemma-4-31b-it", "gemma-4-26b-a4b-it", "antigravity-preview-09-2026"]);
 
 // Why a call failed, for the person's screen. Never the provider's own words.
 export function geminiFailure(error, httpStatus) {
@@ -111,10 +115,62 @@ const gemma = {
   },
 };
 
-const callFor = (id) => (id.startsWith("gemma-") ? gemma : chat);
+// The agent can't run without tools, so it gets only code, in a sandbox with no
+// network: it can't open a link from the idea or send the idea anywhere else. It
+// runs in the background because only that kind can be stopped, and Google must
+// store a background run, so both the run and the sandbox are deleted afterwards.
+const agent = {
+  request: (id, { messages: [system, user] }) => ({
+    url: API + "interactions",
+    body: {
+      agent: id,
+      input:
+        system.content +
+        "\n\nReply in one final message holding only the requested output. Do not save files, run code or describe your work.\n\n" +
+        user.content,
+      tools: [{ type: "code_execution" }],
+      environment: { type: "remote", network: "disabled" },
+      agent_config: { type: "antigravity", max_total_tokens: AGENT_MAX_TOKENS },
+      background: true,
+      store: true,
+    },
+  }),
+  async finish(started, send, wait) {
+    const safe = (value) => typeof value === "string" && /^[\w-]{1,300}$/.test(value);
+    if (!safe(started?.id)) throw Error("agent did not start");
+    const run = API + "interactions/" + started.id;
+    const tidy = (method, url) => send(method, url).catch(() => null);
+    let data = started;
+    try {
+      for (let i = 0; i < AGENT_CHECKS && data.status === "in_progress"; i++) {
+        await wait(AGENT_CHECK_MS);
+        data = (await tidy("GET", run)) ?? data; // one missed check isn't a failure
+      }
+      if (data.status === "in_progress") throw Error("agent timed out"); // these words decide the reason shown
+      return data;
+    } finally {
+      if (data.status === "in_progress") await tidy("POST", run + "/cancel");
+      const sandbox = data.environment_id ?? started.environment_id;
+      await Promise.all([
+        tidy("DELETE", run),
+        safe(sandbox) ? tidy("DELETE", API + "environments/" + sandbox) : null,
+      ]);
+    }
+  },
+  read(data) {
+    if (data.status === "incomplete") return reply("length", "");
+    if (data.status !== "completed") throw Error("agent did not complete");
+    const said = (data.steps ?? []).filter((step) => step?.type === "model_output");
+    return reply("stop", text(said.at(-1)?.content));
+  },
+};
+
+const callFor = (id) =>
+  id.startsWith("gemma-") ? gemma : id.startsWith("antigravity-") ? agent : chat;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Null unless switched on with both private settings present. One call per attempt, never retried.
-export function geminiTesting(env, fetchImpl = globalThis.fetch) {
+export function geminiTesting(env, fetchImpl = globalThis.fetch, wait = pause) {
   const founder = founderAllowanceAccount(env?.FOUNDER_ALLOWANCE_ACCOUNT_ID);
   const key = env?.GEMINI_API_KEY;
   if (env?.GEMINI_IN_CREATE !== "founder") return null;
@@ -131,24 +187,29 @@ export function geminiTesting(env, fetchImpl = globalThis.fetch) {
         if (!offered.some((m) => m.id === id)) throw Error("Model not allowlisted for provider");
         const call = callFor(id);
         const { url, body } = call.request(id, options);
-        const res = await fetchImpl(url, {
-          method: "POST",
-          headers: {
-            ...(call === chat ? { Authorization: "Bearer " + key } : { "x-goog-api-key": key }),
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(body),
-          redirect: "manual",
-          signal: AbortSignal.timeout(TIMEOUT_MS),
-        });
-        if (!res.ok) {
-          // Never surface the provider's body: it can echo the prompt.
-          res.body?.cancel().catch(() => {});
-          throw Object.assign(Error("provider status " + res.status), { status: res.status });
-        }
-        const raw = await res.text();
-        if (raw.length > MAX_RESPONSE_CHARS) throw Error("provider response too large");
-        return call.read(JSON.parse(raw));
+        const send = async (method, target, payload) => {
+          const res = await fetchImpl(target, {
+            method,
+            headers: {
+              ...(call === chat ? { Authorization: "Bearer " + key } : { "x-goog-api-key": key }),
+              ...(call === agent ? { "Api-Revision": "2026-05-20" } : {}),
+              "Content-Type": "application/json",
+            },
+            ...(payload ? { body: JSON.stringify(payload) } : {}),
+            redirect: "manual",
+            signal: AbortSignal.timeout(payload && call !== agent ? TIMEOUT_MS : 30_000),
+          });
+          if (!res.ok) {
+            // Never surface the provider's body: it can echo the prompt.
+            res.body?.cancel().catch(() => {});
+            throw Object.assign(Error("provider status " + res.status), { status: res.status });
+          }
+          const raw = await res.text();
+          if (raw.length > MAX_RESPONSE_CHARS) throw Error("provider response too large");
+          return raw ? JSON.parse(raw) : null;
+        };
+        const data = await send("POST", url, body);
+        return call.read(call.finish ? await call.finish(data, send, wait) : data);
       },
     }),
   });

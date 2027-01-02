@@ -29,7 +29,7 @@
     // or "off". Only for a Google project with no billing (docs/DECISIONS.md).
     "GEMINI_IN_CREATE": "founder",
     // Newer models switched on for that founder testing; others stay off.
-    "GEMINI_ADDED_MODELS": "gemma-4-31b-it,gemma-4-26b-a4b-it",
+    "GEMINI_ADDED_MODELS": "gemma-4-31b-it,gemma-4-26b-a4b-it,antigravity-preview-09-2026",
   },
   "d1_databases": [
     {

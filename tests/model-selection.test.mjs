@@ -23,7 +23,7 @@ const env = {
   FOUNDER_ALLOWANCE_ACCOUNT_ID: founder,
   GEMINI_API_KEY: "test-key",
   GEMINI_IN_CREATE: "founder",
-  GEMINI_ADDED_MODELS: "gemma-4-31b-it,gemma-4-26b-a4b-it",
+  GEMINI_ADDED_MODELS: "gemma-4-31b-it,gemma-4-26b-a4b-it,antigravity-preview-09-2026",
 };
 const binding = (accountId) => ({
   authorize: async () => ({
@@ -34,7 +34,7 @@ const binding = (accountId) => ({
   }),
 });
 
-// Google's two reply shapes, each holding the same page.
+// Google's three reply shapes, each holding the same page.
 const googleSays = (url, content = html) => {
   if (url.endsWith(":generateContent"))
     return {
@@ -45,11 +45,22 @@ const googleSays = (url, content = html) => {
         },
       ],
     };
+  if (url.endsWith("/interactions")) return { id: "run-1", status: "in_progress" };
+  if (url.endsWith("/run-1"))
+    return {
+      id: "run-1",
+      status: "completed",
+      environment_id: "env-1",
+      steps: [
+        { type: "model_output", content: [{ type: "text", text: "Working on it" }] },
+        { type: "model_output", content: [{ type: "text", text: content }] },
+      ],
+    };
   return { choices: [{ finish_reason: "stop", message: { content } }] };
 };
 
 function generation({ accountId = founder, settings = env, google, countRequest } = {}) {
-  const calls = { google: [], cloudflare: [], reserved: [], finished: [] };
+  const calls = { google: [], agent: [], cloudflare: [], reserved: [], finished: [] };
   const handle = createAccountGenerationHttp({
     mode: "test",
     studioOrigin: origin,
@@ -75,10 +86,17 @@ function generation({ accountId = founder, settings = env, google, countRequest 
         };
       },
     },
-    gemini: geminiTesting(settings, async (url, init) => {
-      calls.google.push({ url, init, body: JSON.parse(init.body) });
-      return google ? google() : Response.json(googleSays(url));
-    }),
+    gemini: geminiTesting(
+      settings,
+      async (url, init) => {
+        if (!init.body) {
+          calls.agent.push(init.method + " " + url.split("/v1beta/")[1]);
+          if (init.method !== "GET") return new Response("");
+        } else calls.google.push({ url, init, body: JSON.parse(init.body) });
+        return google ? google(url) : Response.json(googleSays(url));
+      },
+      async () => {},
+    ),
     countRequest,
     deliveryDb: {
       withSession: () => ({
@@ -119,7 +137,9 @@ test("the founder can generate with every listed Gemini model, outside the Cloud
   for (const { id } of GEMINI_MODELS)
     assert.equal((await g.send({ model: id })).status, "completed");
   assert.deepEqual(
-    g.calls.google.map((c) => c.body.model ?? /models\/(.+):/.exec(new URL(c.url).pathname)[1]),
+    g.calls.google.map(
+      (c) => c.body.model ?? c.body.agent ?? /models\/(.+):/.exec(new URL(c.url).pathname)[1],
+    ),
     GEMINI_MODELS.map((m) => m.id),
   );
   const { url, init, body } = g.calls.google[0];
@@ -132,14 +152,43 @@ test("the founder can generate with every listed Gemini model, outside the Cloud
   const gemma = g.calls.google.find((c) => c.url.includes("gemma-4-31b-it"));
   assert.equal(gemma.init.headers["x-goog-api-key"], "test-key");
   assert.equal(gemma.body.generationConfig.thinkingConfig.thinkingLevel, "minimal");
+  // The agent has no web tool and no network, and what it leaves at Google is deleted.
+  const agent = g.calls.google.at(-1).body;
+  assert.match(agent.input, /A bakery/);
+  assert.deepEqual(agent.tools, [{ type: "code_execution" }]);
+  assert.deepEqual(agent.environment, { type: "remote", network: "disabled" });
+  assert.deepEqual(g.calls.agent, [
+    "GET interactions/run-1",
+    "DELETE interactions/run-1",
+    "DELETE environments/env-1",
+  ]);
 });
 
-test("a Gemma reply that isn't a finished page says why", async () => {
+test("an Antigravity run that takes too long is stopped, deleted and never resent", async () => {
+  const google = () => Response.json({ id: "run-1", status: "in_progress" });
+  const g = generation({ google });
+  assert.deepEqual(await g.send({ model: "antigravity-preview-09-2026" }), {
+    status: "failed_counted",
+    reason: "ai_timeout",
+  });
+  assert.equal(g.calls.google.length, 1);
+  assert.equal(g.calls.agent.filter((c) => c.startsWith("GET")).length, 30);
+  assert.deepEqual(g.calls.agent.slice(-2), [
+    "POST interactions/run-1/cancel",
+    "DELETE interactions/run-1",
+  ]);
+});
+
+test("a Gemma or Antigravity reply that isn't a finished page says why", async () => {
   for (const [model, data, reason] of [
     ["gemma-4-31b-it", { candidates: [{ finishReason: "MAX_TOKENS" }] }, "ai_length"],
     ["gemma-4-31b-it", { candidates: [{ finishReason: "SAFETY" }] }, "ai_declined"],
     ["gemma-4-31b-it", { promptFeedback: { blockReason: "OTHER" } }, "ai_declined"],
     ["gemma-4-31b-it", { candidates: [{ finishReason: "OTHER" }] }, "ai_error"],
+    ["antigravity-preview-09-2026", { id: "run-1", status: "incomplete" }, "ai_length"],
+    ["antigravity-preview-09-2026", { id: "run-1", status: "failed" }, "ai_error"],
+    ["antigravity-preview-09-2026", { id: "run-1", status: "completed" }, "ai_format"],
+    ["antigravity-preview-09-2026", { id: "../x", status: "completed" }, "ai_error"],
   ]) {
     const g = generation({ google: () => Response.json(data) });
     assert.deepEqual(await g.send({ model }), { status: "failed_counted", reason });
@@ -305,7 +354,7 @@ test("the extra models are listed for the founder only", async () => {
     })();
   };
   const models = await list(founder);
-  assert.equal(models.length, 10);
+  assert.equal(models.length, 11);
   assert.deepEqual(models[0], {
     id: "gemini-3.6-flash",
     label: "Gemini 3.6 Flash",
