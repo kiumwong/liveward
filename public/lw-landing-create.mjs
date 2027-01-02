@@ -431,7 +431,7 @@ export function createLandingCreateController({
             ? Object.freeze({
                 ...result,
                 // Too little shared compute for this model; the default needs less.
-                ...(model.model && result.reason === "shared_compute"
+                ...(model.model && ["shared_compute", "testing_attempts"].includes(result.reason)
                   ? { modelLimited: true }
                   : {}),
                 resetAtUtc: nextQuotaResetAt(clock()).toISOString(),

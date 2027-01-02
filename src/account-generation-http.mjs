@@ -32,6 +32,8 @@ const headers = {
   "X-Content-Type-Options": "nosniff",
 };
 
+const offeredModel = (gemini, id) => gemini?.models.find((model) => model.id === id) ?? null;
+
 async function readBody(request) {
   if (!request.body) return null;
   const reader = request.body.getReader();
@@ -107,7 +109,7 @@ function prepare(
   )
     return { status: "invalid_input" };
   // Founder testing models never see an existing page, only a new idea.
-  const external = gemini && body.html == null ? geminiModel(body.model) : null;
+  const external = gemini && body.html == null ? offeredModel(gemini, body.model) : null;
   const model = external ?? chooseModel(body.model, configuredModel);
   if (!model)
     return {
@@ -181,7 +183,7 @@ function response(result) {
 // Create to prevent an overlapping charge, and these have none.
 function dispatchOnce(provider, photoOptions = null, gemini = null, countRequest = null) {
   return async (input) => {
-    const external = gemini ? geminiModel(input.modelId) : null;
+    const external = offeredModel(gemini, input.modelId);
     const model = external ?? chooseModel(undefined, input.modelId);
     if (
       !model ||

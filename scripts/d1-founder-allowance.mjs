@@ -256,7 +256,7 @@ try {
       `INSERT INTO account_operations
          (account_id,op_key,receipt,kind,day,fingerprint,units,plan,state,created_at,updated_at)
        WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<${DAILY_TESTING_LIMIT})
-       SELECT ?1,'testing-operation-'||i,'testing-receipt-'||i,'generation',?2,?3,1,'free','released',?4,?4 FROM n`,
+       SELECT ?1,'testing-operation-'||i,'testing-receipt-'||i,'generation',?2,?3,1,'free','finished',?4,?4 FROM n`,
       account,
       time.day,
       "f".repeat(64),
@@ -265,7 +265,7 @@ try {
   ]);
   assert.equal(
     (await reserveFreeOperation(b, testing("last"), account)).reason,
-    "shared_attempts",
+    "testing_attempts",
     "the testing cap",
   );
   assert.equal(

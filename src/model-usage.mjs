@@ -74,7 +74,7 @@ export async function readTestingLeft(db, accountId) {
   try {
     const row = await db
       .prepare(
-        "SELECT COUNT(*) AS used FROM account_operations WHERE day=date('now') AND account_id=?1 AND units=?2",
+        "SELECT COUNT(*) AS used FROM account_operations WHERE day=date('now') AND account_id=?1 AND units=?2 AND state<>'released'",
       )
       .bind(accountId, TESTING_UNITS)
       .first();

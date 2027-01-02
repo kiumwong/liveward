@@ -253,11 +253,10 @@ globalThis.fetch=async(url,init)=>{
   if(typeof url!=="string"||new URL(url).hostname!=="generativelanguage.googleapis.com")return ordinaryFetch(url,init);
   const body=JSON.parse(init.body);
   const gemma=/models\\/(.+):generateContent$/.exec(new URL(url).pathname)?.[1];
-  googleCalls.push({model:body.model??body.agent??gemma,messages:JSON.stringify(body.messages??body.input??body.contents)});
+  googleCalls.push({model:body.model??gemma,messages:JSON.stringify(body.messages??body.contents)});
   if(mockFailure==="throw")return new Response("overloaded",{status:503});
   const content=JSON.stringify(${JSON.stringify(SECTION_FIXTURE)});
   if(gemma)return Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:content}]}}]});
-  if(body.agent)return Response.json({status:"completed",steps:[{type:"model_output",content:[{type:"text",text:content}]}]});
   return Response.json({choices:[{finish_reason:"stop",message:{content}}],usage:{prompt_tokens:100,completion_tokens:100}});
 };
 const candidate=createAccountWorkspaceCandidateWorker({
@@ -291,7 +290,7 @@ export default {async fetch(req,env,ctx){
         return path.startsWith("/workspace-runtime/")&&Object.hasOwn(assets,name)
           ?new Response(assets[name],{headers:{"Content-Type":"text/javascript"}}):new Response(null,{status:404});
       }},
-      ...(geminiMode?{GEMINI_API_KEY:"fixture-gemini-key",GEMINI_IN_CREATE:geminiMode}:{}),
+      ...(geminiMode?{GEMINI_API_KEY:"fixture-gemini-key",GEMINI_IN_CREATE:geminiMode,GEMINI_ADDED_MODELS:"gemma-4-31b-it,gemma-4-26b-a4b-it"}:{}),
       AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");if(lastProviderInput.includes("image_url"))return {choices:[{finish_reason:"stop",message:{content:'{"colors":["#a1b2c3"],"mood":["cozy"],"layouts":["gallery-masonry"]}'}}],usage:{prompt_tokens:100,completion_tokens:30}};if(sectionsOn&&lastProviderInput.includes("Return only one JSON object"))return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}};return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
     const result=new URL(req.url).pathname==="/api/health" && req.method==="GET"
       ? await worker.fetch(req,{...productionEnv,PILOT_TOKEN:undefined},ctx)

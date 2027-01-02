@@ -1,4 +1,4 @@
-// Google AI Studio's free models (Gemini, Gemma and the Antigravity agent), for the founder's own testing only
+// Google AI Studio's free models (Gemini and Gemma), for the founder's own testing only
 // (founder request, Jan 1, 2027). Google may use what is sent to a free model
 // to improve its products and people may read it, and the free tier may not
 // serve users in the EEA, Switzerland or the UK. So no customer reaches these:
@@ -10,8 +10,6 @@ import { founderAllowanceAccount } from "./founder-personal-allowance.mjs";
 export const MODELS_PATH = "/api/workspace/models";
 const API = "https://generativelanguage.googleapis.com/v1beta/";
 const TIMEOUT_MS = 170_000;
-const AGENT_TIMEOUT_MS = 300_000; // an agent works in several steps
-const AGENT_MAX_TOKENS = 90_000; // under its free 100,000 tokens a minute
 const MAX_RESPONSE_CHARS = 1_048_576;
 
 // Every model with a free tier that writes text, from Google's pricing page on
@@ -43,8 +41,9 @@ export const GEMINI_MODELS = Object.freeze([
   model("gemini-3-flash-preview", "Gemini 3 Flash Preview", 20),
   model("gemma-4-31b-it", "Gemma 4 31B", 14400),
   model("gemma-4-26b-a4b-it", "Gemma 4 26B (AI Studio)", 14400),
-  model("antigravity-preview-09-2026", "Antigravity agent", 100),
 ]);
+
+const ADDED = new Set(["gemma-4-31b-it", "gemma-4-26b-a4b-it"]);
 
 // Why a call failed, for the person's screen. Never the provider's own words.
 export function geminiFailure(error, httpStatus) {
@@ -112,33 +111,7 @@ const gemma = {
   },
 };
 
-// The agent normally runs code and saves files in its own workspace. Here it only
-// answers: no workspace, no code, nothing stored for later.
-const agent = {
-  timeout: AGENT_TIMEOUT_MS,
-  headers: { "Api-Revision": "2026-05-20" },
-  request: (id, { messages: [system, user] }) => ({
-    url: API + "interactions",
-    body: {
-      agent: id,
-      input:
-        system.content +
-        "\n\nReply in one final message holding only the requested output. Do not save files, run code or describe your work.\n\n" +
-        user.content,
-      tools: [{ type: "url_context" }],
-      agent_config: { type: "antigravity", max_total_tokens: AGENT_MAX_TOKENS },
-      store: false,
-    },
-  }),
-  read(data) {
-    if (data?.status === "incomplete") return reply("length", "");
-    if (data?.status !== "completed") throw Error("agent did not complete");
-    const said = (data.steps ?? []).filter((step) => step?.type === "model_output");
-    return reply("stop", text(said.at(-1)?.content));
-  },
-};
-const callFor = (id) =>
-  id.startsWith("gemma-") ? gemma : id.startsWith("antigravity-") ? agent : chat;
+const callFor = (id) => (id.startsWith("gemma-") ? gemma : chat);
 
 // Null unless switched on with both private settings present. One call per attempt, never retried.
 export function geminiTesting(env, fetchImpl = globalThis.fetch) {
@@ -146,24 +119,27 @@ export function geminiTesting(env, fetchImpl = globalThis.fetch) {
   const key = env?.GEMINI_API_KEY;
   if (env?.GEMINI_IN_CREATE !== "founder") return null;
   if (!founder || typeof key !== "string" || !key) return null;
+  // A model added after the first seven stays off until GEMINI_ADDED_MODELS names it.
+  const added = String(env.GEMINI_ADDED_MODELS ?? "").split(",");
+  const offered = GEMINI_MODELS.filter(({ id }) => !ADDED.has(id) || added.includes(id));
   return Object.freeze({
+    models: Object.freeze(offered),
     allows: (accountId) => accountId === founder,
     // The Workers AI binding's shape, so replies get the same checks and repair.
     provider: Object.freeze({
       async run(id, options) {
-        if (!geminiModel(id)) throw Error("Model not allowlisted for provider");
+        if (!offered.some((m) => m.id === id)) throw Error("Model not allowlisted for provider");
         const call = callFor(id);
         const { url, body } = call.request(id, options);
         const res = await fetchImpl(url, {
           method: "POST",
           headers: {
             ...(call === chat ? { Authorization: "Bearer " + key } : { "x-goog-api-key": key }),
-            ...call.headers,
             "Content-Type": "application/json",
           },
           body: JSON.stringify(body),
           redirect: "manual",
-          signal: AbortSignal.timeout(call.timeout ?? TIMEOUT_MS),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         if (!res.ok) {
           // Never surface the provider's body: it can echo the prompt.
@@ -217,7 +193,7 @@ export function createTestingModelsHttp({
     const [requests, left] = await Promise.all([readRequests(), readLeft(binding.accountId)]);
     const used = (id) => ({ used: requests?.get(id) ?? null });
     const models = [
-      ...GEMINI_MODELS.map(({ id, label, perDay }) => ({
+      ...gemini.models.map(({ id, label, perDay }) => ({
         id,
         label,
         perDay,

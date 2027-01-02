@@ -167,8 +167,8 @@ export async function runGeminiJourney({
     assert.equal(sent[0].html, undefined, label + "no existing page sent");
     assert.deepEqual(await operations(founder), ["finished"]);
 
-    // 1b. Each choice shows today's requests by every account; the two other kinds of AI Studio
-    // model answer through their own calls, and count too.
+    // 1b. Each choice shows today's requests by every account; Gemma answers through
+    // its own call, and counts too.
     const option = (id) => p.locator(`#lw-landing-model option[value="${id}"]`).textContent();
     const ask = (model) =>
       p.evaluate(async (chosen) => {
@@ -200,7 +200,7 @@ export async function runGeminiJourney({
     assert.ok(flash > 0, label + "the finished Create is already counted");
     assert.match(await option("gemma"), /^Gemma 4 26B · \d+ used today$/);
     assert.match(await option("auto"), /^Default · Qwen 2.5 Coder · \d+ used today$/);
-    const others = ["gemma-4-31b-it", "antigravity-preview-09-2026"];
+    const others = ["gemma-4-31b-it", "gemma-4-26b-a4b-it"];
     const before = [await used(others[0]), await used(others[1])];
     for (const id of others) assert.deepEqual(await ask(id), [200, "completed"], label + id);
 

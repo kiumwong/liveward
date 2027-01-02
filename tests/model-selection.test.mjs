@@ -23,6 +23,7 @@ const env = {
   FOUNDER_ALLOWANCE_ACCOUNT_ID: founder,
   GEMINI_API_KEY: "test-key",
   GEMINI_IN_CREATE: "founder",
+  GEMINI_ADDED_MODELS: "gemma-4-31b-it,gemma-4-26b-a4b-it",
 };
 const binding = (accountId) => ({
   authorize: async () => ({
@@ -33,7 +34,7 @@ const binding = (accountId) => ({
   }),
 });
 
-// Google's three reply shapes, each holding the same page.
+// Google's two reply shapes, each holding the same page.
 const googleSays = (url, content = html) => {
   if (url.endsWith(":generateContent"))
     return {
@@ -42,15 +43,6 @@ const googleSays = (url, content = html) => {
           finishReason: "STOP",
           content: { parts: [{ text: "secret thought", thought: true }, { text: content }] },
         },
-      ],
-    };
-  if (url.endsWith("/interactions"))
-    return {
-      status: "completed",
-      steps: [
-        { type: "model_output", content: [{ type: "text", text: "Working on it" }] },
-        { type: "url_context_call" },
-        { type: "model_output", content: [{ type: "text", text: content }] },
       ],
     };
   return { choices: [{ finish_reason: "stop", message: { content } }] };
@@ -127,9 +119,7 @@ test("the founder can generate with every listed Gemini model, outside the Cloud
   for (const { id } of GEMINI_MODELS)
     assert.equal((await g.send({ model: id })).status, "completed");
   assert.deepEqual(
-    g.calls.google.map(
-      (c) => c.body.model ?? c.body.agent ?? /models\/(.+):/.exec(new URL(c.url).pathname)[1],
-    ),
+    g.calls.google.map((c) => c.body.model ?? /models\/(.+):/.exec(new URL(c.url).pathname)[1]),
     GEMINI_MODELS.map((m) => m.id),
   );
   const { url, init, body } = g.calls.google[0];
@@ -142,22 +132,14 @@ test("the founder can generate with every listed Gemini model, outside the Cloud
   const gemma = g.calls.google.find((c) => c.url.includes("gemma-4-31b-it"));
   assert.equal(gemma.init.headers["x-goog-api-key"], "test-key");
   assert.equal(gemma.body.generationConfig.thinkingConfig.thinkingLevel, "minimal");
-  const agent = g.calls.google.at(-1).body;
-  assert.match(agent.input, /A bakery/);
-  assert.equal(agent.store, false);
-  assert.equal(agent.environment, undefined);
-  assert.deepEqual(agent.tools, [{ type: "url_context" }]);
 });
 
-test("a Gemma or Antigravity reply that isn't a finished page says why", async () => {
+test("a Gemma reply that isn't a finished page says why", async () => {
   for (const [model, data, reason] of [
     ["gemma-4-31b-it", { candidates: [{ finishReason: "MAX_TOKENS" }] }, "ai_length"],
     ["gemma-4-31b-it", { candidates: [{ finishReason: "SAFETY" }] }, "ai_declined"],
     ["gemma-4-31b-it", { promptFeedback: { blockReason: "OTHER" } }, "ai_declined"],
     ["gemma-4-31b-it", { candidates: [{ finishReason: "OTHER" }] }, "ai_error"],
-    ["antigravity-preview-09-2026", { status: "incomplete" }, "ai_length"],
-    ["antigravity-preview-09-2026", { status: "failed" }, "ai_error"],
-    ["antigravity-preview-09-2026", { status: "completed", steps: [] }, "ai_format"],
   ]) {
     const g = generation({ google: () => Response.json(data) });
     assert.deepEqual(await g.send({ model }), { status: "failed_counted", reason });
@@ -323,7 +305,7 @@ test("the extra models are listed for the founder only", async () => {
     })();
   };
   const models = await list(founder);
-  assert.equal(models.length, 11);
+  assert.equal(models.length, 10);
   assert.deepEqual(models[0], {
     id: "gemini-3.6-flash",
     label: "Gemini 3.6 Flash",
@@ -335,6 +317,13 @@ test("the extra models are listed for the founder only", async () => {
   assert.deepEqual(models.at(-1), { id: "gemma", label: "Gemma 4 26B", builtIn: true, used: null });
   assert.deepEqual(await list(customer), []);
   assert.deepEqual(await list(founder, {}), []);
+  // A newer model is neither listed nor run until the setting names it.
+  const settings = { ...env, GEMINI_ADDED_MODELS: undefined };
+  assert.equal((await list(founder, settings)).length, 8);
+  const off = generation({ settings });
+  assert.equal((await off.send({ model: "gemma-4-31b-it" })).status, "invalid_input");
+  assert.equal((await off.send({ model: "antigravity-preview-09-2026" })).status, "invalid_input");
+  assert.deepEqual([...off.calls.google, ...off.calls.reserved], []);
 });
 
 test("Create sends the chosen model once, then returns refinement to the default", async () => {

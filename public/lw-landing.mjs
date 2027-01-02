@@ -164,7 +164,7 @@ export function mountLanding({
     const option = [...modelSelect.options].find((o) => o.value === wantedModel);
     modelSelect.value = option ? wantedModel : "auto";
     modelHint.textContent = option?.dataset.testing
-      ? "For your testing only, on Google’s free tier. Google may use what you send to improve its products, and people may read it, so leave out personal or confidential details. Counts are requests Liveward recorded today against Google’s published free limit; Google may count differently. They restart at midnight Pacific time."
+      ? "For your testing only, on Google’s free tier. Google gets your idea, feature notes and inspiration details. It may use them to improve its products, and people may read them, so leave out personal or confidential details. Counts are requests Liveward recorded today against Google’s published free limit; Google may count differently. They restart at midnight Pacific time."
       : usualModelHint;
   };
   // Models only this account may use. Asked again at every account check; the same

@@ -70,7 +70,8 @@ WITH clock AS MATERIALIZED (
 ), canonical_day AS MATERIALIZED (
   SELECT COUNT(*) AS attempts, COALESCE(SUM(o.units), 0) AS neurons,
          -- The founder's AI Studio testing: its own cap, outside the shared one.
-         COALESCE(SUM(o.account_id IS ?9 AND o.units=${TESTING_UNITS}), 0) AS testing
+         COALESCE(SUM(o.account_id IS ?9 AND o.units=${TESTING_UNITS}), 0) AS testing,
+         COALESCE(SUM(o.account_id IS ?9 AND o.units=${TESTING_UNITS} AND o.state<>'released'), 0) AS testing_used
   FROM clock JOIN account_operations o ON o.day=clock.day
 ), spent AS MATERIALIZED (
   SELECT actor.*,
@@ -79,7 +80,7 @@ WITH clock AS MATERIALIZED (
          -- Photo checks share the Neuron ceiling but are not generation attempts (#176).
          COALESCE((SELECT count FROM generation_quota WHERE day = '!photo:' || actor.day), 0) AS photo,
          canonical_day.attempts AS canonical_attempts, canonical_day.neurons AS canonical_neurons,
-         canonical_day.testing
+         canonical_day.testing, canonical_day.testing_used
     FROM actor CROSS JOIN canonical_day
 ), decision AS MATERIALIZED (
  SELECT spent.*,
@@ -101,9 +102,10 @@ WITH clock AS MATERIALIZED (
    ) >= CASE ?5 WHEN 'generation' THEN 2 WHEN 'refine' THEN 3 END
      THEN CASE ?5 WHEN 'generation' THEN 'personal_generate' ELSE 'personal_refine' END
    -- Only the attempt cap differs; the shared compute ceiling below holds for both.
-   WHEN CASE WHEN spent.account_id IS ?9 AND ?7=${TESTING_UNITS}
-     THEN spent.testing >= ${DAILY_TESTING_LIMIT}
-     ELSE spent.attempts - spent.testing >= ${DAILY_ATTEMPT_LIMIT} END THEN 'shared_attempts'
+   WHEN spent.account_id IS ?9 AND ?7=${TESTING_UNITS} AND spent.testing_used >= ${DAILY_TESTING_LIMIT}
+     THEN 'testing_attempts'
+   WHEN NOT (spent.account_id IS ?9 AND ?7=${TESTING_UNITS})
+     AND spent.attempts - spent.testing >= ${DAILY_ATTEMPT_LIMIT} THEN 'shared_attempts'
    WHEN COALESCE(spent.neurons,0) + spent.photo > ${DAILY_NEURON_LIMIT} - ?7 THEN 'shared_compute'
    ELSE 'eligible'
  END AS reason
@@ -132,6 +134,7 @@ const limitReasons = new Set([
   "personal_refine",
   "shared_attempts",
   "shared_compute",
+  "testing_attempts",
 ]);
 
 const RECEIPT_FREE = `
