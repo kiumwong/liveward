@@ -29,6 +29,7 @@ import { createStudioBindingReader } from "../src/workspace/studio-binding-reade
 import { createStudioBindingController } from "../src/workspace/studio-binding-controller.mjs";
 import { createCanonicalAdapter } from "../public/canonical-adapter.mjs";
 import { workspaceSchema } from "../tests/fixtures/workspace-d1-schema.mjs";
+import { projectMetadataSchema } from "../tests/fixtures/project-metadata-schema.mjs";
 import { rollingAutosaveSchema } from "../tests/fixtures/rolling-autosave-schema.mjs";
 import {
   productionSchemaDigest,
@@ -128,6 +129,13 @@ function splitSql(schemaSql) {
   return result;
 }
 const canonicalSchema = splitSql(schemaSql);
+const metadataNative = process.argv.includes("--metadata-native");
+const metadataPins = {
+  base: "702a716ba048592f467576965dcd02ee80f5dd491941400f26239935008573e2",
+  publishing: "9e930f0a9902a841416f3259bab3c9e52693f598baaf880b0042646bfbb5e863",
+  rolling: "7ab4462d4fbca76ae680c8b9133f0b11f92f47e250f479ae5f4b62eb45fd508e",
+  rollingPublishing: "ed4fd9053980fb12037dec42a3252902a789103bfb4136f854937b061b33a646",
+};
 const rollingNative = process.argv.includes("--rolling-native");
 const rollingProduction = rollingNative || process.argv.includes("--rolling-production");
 const rollingPins = {
@@ -281,7 +289,8 @@ export default {async fetch(req,env,ctx){
     if(geminiMode)req=new Request(req,{cf:{country:"US"}});
     const rollingOn=${JSON.stringify(rollingProduction)}&&req.headers.get("X-Fixture-Rolling")==="on";
 
-    const productionEnv={...env,...(rollingOn?{WORKSPACE_ROLLING_AUTOSAVE:"on"}:{}),...(sectionsOn?{WORKSPACE_SECTION_EDITING:"on",ASSETS_PHOTOS_ENABLED:"true"}:{}),FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
+    const metadataOn=${JSON.stringify(metadataNative)}&&req.headers.get("X-Fixture-Metadata")==="on";
+    const productionEnv={...env,...(metadataOn?{WORKSPACE_PROJECT_METADATA:"on"}:{}),...(rollingOn?{WORKSPACE_ROLLING_AUTOSAVE:"on"}:{}),...(sectionsOn?{WORKSPACE_SECTION_EDITING:"on",ASSETS_PHOTOS_ENABLED:"true"}:{}),FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
       ASSETS:{fetch:async(request)=>{
         const path=new URL(request.url).pathname;
         if(path===WORKSPACE_MANIFEST_PATH)return new Response(manifest,{headers:{"Content-Type":"application/json"}});
@@ -296,7 +305,7 @@ export default {async fetch(req,env,ctx){
       AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");if(lastProviderInput.includes("image_url"))return {choices:[{finish_reason:"stop",message:{content:'{"colors":["#a1b2c3"],"mood":["cozy"],"layouts":["gallery-masonry"]}'}}],usage:{prompt_tokens:100,completion_tokens:30}};if(sectionsOn&&lastProviderInput.includes("Return only one JSON object"))return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}};return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
     const result=new URL(req.url).pathname==="/api/health" && req.method==="GET"
       ? await worker.fetch(req,{...productionEnv,PILOT_TOKEN:undefined},ctx)
-      : await productionWorkspaceRoute(req,productionEnv,{release:{...(${JSON.stringify(rollingProduction)}?${JSON.stringify(rollingPins)}:{}),manifestSha256,assetPath:WORKSPACE_MANIFEST_PATH,schemaSha256:${JSON.stringify(schemaProof.schemaSha256)},receiptSchemaSha256:${JSON.stringify(schemaProof.receiptSchemaSha256)},sourceId:${JSON.stringify(sourceId)},incarnation:${JSON.stringify(incarnation)}}});
+      : await productionWorkspaceRoute(req,productionEnv,{release:{...(${JSON.stringify(rollingProduction || metadataNative)}?${JSON.stringify(rollingPins)}:{}),...(${JSON.stringify(metadataNative)}?{metadataSchemaPins:${JSON.stringify(metadataPins)}}:{}),manifestSha256,assetPath:WORKSPACE_MANIFEST_PATH,schemaSha256:${JSON.stringify(schemaProof.schemaSha256)},receiptSchemaSha256:${JSON.stringify(schemaProof.receiptSchemaSha256)},sourceId:${JSON.stringify(sourceId)},incarnation:${JSON.stringify(incarnation)}}});
     const headers=new Headers(result.headers);
     headers.set("X-Fixture-D1-Meter",JSON.stringify(measure.counts));
     return new Response(result.body,{status:result.status,headers});
@@ -2481,6 +2490,25 @@ try {
         rollingOnly: true,
       });
     }
+  }
+  if (metadataNative) {
+    await db.batch((await projectMetadataSchema()).map((q) => db.prepare(q)));
+    assert.equal(
+      await productionSchemaDigest((await db.prepare(productionSchemaQuery).all()).results),
+      metadataPins.base,
+    );
+    const { runJoinedStudioBridge } = await import("./lib/joined-studio-bridge.mjs");
+    await runJoinedStudioBridge({
+      mf,
+      fixtureOrigin: origin,
+      account: G,
+      accountRef: prodGRef,
+      projectId: prodProject.id,
+      manifestSha256: createHashForFixture(releaseManifest),
+      db,
+      native: true,
+      metadataOnly: true,
+    });
   }
   const beforeRollback = await replaySnapshot();
   for (const [path, method] of [

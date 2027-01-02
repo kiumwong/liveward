@@ -1,5 +1,6 @@
 // Read-only local operator evidence. A complete packet is NOT permission
 // to reconnect a restored database, loosen freeze, or deploy anything.
+import { reviewedMetadataSchema } from "./workspace-metadata-schema.mjs";
 import { matchesVerifiedWorkspaceBackup } from "./workspace-backup-artifact.mjs";
 import { checkPinnedWorkspaceSchema } from "./workspace-schema-review.mjs";
 import { sourceIdValid } from "../../src/auth/closure-source-identity.mjs";
@@ -69,6 +70,7 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
       expectedOwners,
       fixtureSchemaPin,
       includeRolling = false,
+      includeMetadata = false,
       expectedRollingBudget,
     } = options ?? {};
     if (
@@ -81,14 +83,23 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
     let cursor = "",
       projectTotal = 0,
       revisionTotal = 0,
-      rollingTotal = 0;
+      rollingTotal = 0,
+      metadataTotal = 0;
     for (const row of expectedOwners) {
       const e = row?.evidence;
       if (
         !sourceIdValid(row?.owner) ||
         row.owner <= cursor ||
         e?.status !== "captured" ||
-        e.version !== (includeRolling === true ? 4 : 2) ||
+        e.version !==
+          (includeMetadata === true
+            ? includeRolling === true
+              ? 6
+              : 5
+            : includeRolling === true
+              ? 4
+              : 2) ||
+        (includeMetadata === true && !count(e.metadataCount, maxRowsPerTable)) ||
         (includeRolling === true &&
           (!count(e.rollingCount, maxProjects) || e.rollingCount > e.projectCount)) ||
         !count(e.projectCount, maxProjects) ||
@@ -102,11 +113,21 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
       projectTotal += e.projectCount;
       revisionTotal += e.count;
       if (includeRolling === true) rollingTotal += e.rollingCount;
+      if (includeMetadata === true) metadataTotal += e.metadataCount;
     }
-    if (projectTotal > maxProjects || revisionTotal > maxRevisions) return held("scope_bound");
+    if (
+      projectTotal > maxProjects ||
+      revisionTotal > maxRevisions ||
+      metadataTotal > maxRowsPerTable
+    )
+      return held("scope_bound");
     // Schema trust and the read budget precede every whole-workspace scan.
     const schema = await checkPinnedWorkspaceSchema(source, fixtureSchemaPin, { mode: "test" });
-    if (schema.status !== "fixture_schema_matches") return held("fixture_schema");
+    if (
+      schema.status !== "fixture_schema_matches" ||
+      reviewedMetadataSchema(schema.manifest) !== (includeMetadata === true)
+    )
+      return held("fixture_schema");
     const rollingTables = schema.manifest.filter(
       (row) =>
         row.type === "table" &&
@@ -150,9 +171,20 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
                 .bind(maxProjects + 1),
             ]
           : []),
+        ...(includeMetadata === true
+          ? [
+              source
+                .prepare(
+                  "SELECT COUNT(*) AS metadata FROM (SELECT 1 FROM workspace_metadata_operations LIMIT ?)",
+                )
+                .bind(maxRowsPerTable + 1),
+            ]
+          : []),
       ]);
     const checkSnapshot = async () => {
-      const [owners, projects, revs, rolling] = await snapshot();
+      const [owners, projects, revs, ...extra] = await snapshot();
+      const rolling = includeRolling === true ? extra[0] : null;
+      const metadata = includeMetadata === true ? extra[includeRolling === true ? 1 : 0] : null;
       return (
         [owners, projects, revs].every((r) => r?.success === true) &&
         owners.results?.length === expectedOwners.length &&
@@ -160,6 +192,8 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
         projects.results?.[0]?.projects === projectTotal &&
         revs.results?.[0]?.revisions === revisionTotal &&
         count(revs.results?.[0]?.bytes, maxBytes) &&
+        (includeMetadata !== true ||
+          (metadata?.success === true && metadata.results?.[0]?.metadata === metadataTotal)) &&
         (includeRolling !== true ||
           (rolling?.success === true &&
             rolling.results?.[0]?.rolling === rollingTotal &&
@@ -175,6 +209,7 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
           owner: row.owner,
           expected: row.evidence,
           includeRolling: includeRolling === true,
+          includeMetadata: includeMetadata === true,
         });
         if (result.status !== "consistent") return false;
       }
@@ -212,6 +247,7 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
       projectsChecked: projectTotal,
       revisionsChecked: revisionTotal,
       ...(includeRolling === true ? { rollingChecked: rollingTotal } : {}),
+      ...(includeMetadata === true ? { metadataChecked: metadataTotal } : {}),
       receiptsChecked: baseline.receipts,
     };
   } catch {

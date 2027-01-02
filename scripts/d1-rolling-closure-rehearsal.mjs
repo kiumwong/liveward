@@ -3,6 +3,14 @@
 // database, hosted backup, real identity, provider, or unfreeze.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
+import { createBoundWorkspaceHttp } from "../src/workspace/bound-http.mjs";
+import {
+  verifyProductionWorkspace,
+  WORKSPACE_MODULES,
+  WORKSPACE_MANIFEST_PATH,
+} from "../src/workspace-production-policy.mjs";
+import { RELEASE_WORKSPACE_ASSETS } from "../src/workspace-production-router.mjs";
 import { readFile, mkdtemp, cp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +29,8 @@ import {
   productionSchemaDigest,
   productionSchemaQuery,
 } from "../src/workspace/schema-attestation.mjs";
+import { createProjectMetadataStore } from "../src/workspace/project-metadata.mjs";
+import { projectMetadataSchema } from "../tests/fixtures/project-metadata-schema.mjs";
 import { rollingAutosaveSchema } from "../tests/fixtures/rolling-autosave-schema.mjs";
 import { checkPinnedWorkspaceSchema } from "./lib/workspace-schema-review.mjs";
 import { createWorkspaceClosureLedger } from "./lib/workspace-closure-ledger.mjs";
@@ -42,9 +52,14 @@ const proof = JSON.parse(
   await readFile(new URL("../tests/fixtures/workspace-production-schema.json", import.meta.url)),
 );
 const withPublication = process.argv.includes("--publication");
-const fixtureSchemaPin = withPublication
-  ? "ed8ca143269949a7e40dab6ecaa5693f4984672c6ee4eb7e08bcf7f930addb3e"
-  : "f32422f7c3537d91d12969fc03cd67553688f0b322f9cb9f4145a97aa105d41a";
+const withMetadata = process.argv.includes("--metadata");
+const fixtureSchemaPin = withMetadata
+  ? withPublication
+    ? "0e8c08a79fb28eed3db12fbfe8b786ab32dfb82de167a737dc904d6403768480"
+    : "e83c42e6fe4b32dc5f2c1118c905e710a03eb5c6292bda22a6257f18bd7ffd9c"
+  : withPublication
+    ? "ed8ca143269949a7e40dab6ecaa5693f4984672c6ee4eb7e08bcf7f930addb3e"
+    : "f32422f7c3537d91d12969fc03cd67553688f0b322f9cb9f4145a97aa105d41a";
 const rollingSchemaPin = withPublication
   ? "2c221ac6d22df6715844e3576c2c3bf6ecace55cb6578ca6fbbef81b8ebf67e0"
   : "61b5485be4bceea9bec929660354d7e7b929d0b25f55f7985ab74b2cafcfb234";
@@ -135,6 +150,15 @@ try {
     await productionSchemaDigest((await source.prepare(productionSchemaQuery).all()).results),
     rollingSchemaPin,
   );
+  if (withMetadata) {
+    await source.batch((await projectMetadataSchema()).map((q) => source.prepare(q)));
+    assert.equal(
+      await productionSchemaDigest((await source.prepare(productionSchemaQuery).all()).results),
+      withPublication
+        ? "ed4fd9053980fb12037dec42a3252902a789103bfb4136f854937b061b33a646"
+        : "7ab4462d4fbca76ae680c8b9133f0b11f92f47e250f479ae5f4b62eb45fd508e",
+    );
+  }
   const reviewed = await checkPinnedWorkspaceSchema(source, fixtureSchemaPin, mode);
   assert.equal(reviewed.status, "fixture_schema_matches");
   const manifest = reviewed.manifest;
@@ -234,13 +258,201 @@ try {
     expectedSourceId: sourceId,
   });
   assert.equal(await receipt.isEnabled(), true);
+  let oldB;
+  if (withMetadata) {
+    const studioOrigin = "https://studio.example.invalid";
+    const assetManifest = JSON.stringify({
+      version: 1,
+      mode: "production",
+      files: Object.fromEntries(
+        WORKSPACE_MODULES.map((name) => [name, { sha256: "a".repeat(64), bytes: 100 }]),
+      ),
+    });
+    const release = {
+      ...RELEASE_WORKSPACE_ASSETS,
+      sourceId,
+      incarnation,
+      manifestSha256: createHash("sha256").update(assetManifest).digest("hex"),
+      metadataSchemaPins: {
+        base: "702a716ba048592f467576965dcd02ee80f5dd491941400f26239935008573e2",
+        publishing: "9e930f0a9902a841416f3259bab3c9e52693f598baaf880b0042646bfbb5e863",
+        rolling: "7ab4462d4fbca76ae680c8b9133f0b11f92f47e250f479ae5f4b62eb45fd508e",
+        rollingPublishing: "ed4fd9053980fb12037dec42a3252902a789103bfb4136f854937b061b33a646",
+      },
+    };
+    const env = {
+      DB: source,
+      WORKSPACE_CLOSURE_LEDGER: ledger,
+      STUDIO_ORIGIN: studioOrigin,
+      WORKSPACE_MOUNT_ENABLED: "true",
+      WORKSPACE_RELEASE_READY: "true",
+      GOOGLE_AUTH_MODE: "public",
+      PUBLIC_GOOGLE_AUTH_ENABLED: "true",
+      WORKSPACE_ACCOUNT_REF_KEY: "0123456789abcdef".repeat(4),
+      WORKSPACE_ROLLING_AUTOSAVE: "on",
+      WORKSPACE_PROJECT_METADATA: "on",
+      AI: {
+        run() {
+          throw Error("Unexpected fixture inference");
+        },
+      },
+      ASSETS: {
+        fetch: async (req) =>
+          new URL(req.url).pathname === WORKSPACE_MANIFEST_PATH
+            ? new Response(assetManifest, { headers: { "Content-Type": "application/json" } })
+            : new Response(null, { status: 404 }),
+      },
+    };
+    const verify = () =>
+      verifyProductionWorkspace({
+        env,
+        release,
+        request: new Request(studioOrigin + "/api/studio/config"),
+      });
+    const verified = await verify();
+    assert.ok(verified);
+    const mount = async (v) =>
+      createBoundWorkspaceHttp({ mode: v.mode, studioOrigin, db: source, key: v.key });
+    const handle = await mount(verified);
+    const request = (number, ref, path, method = "GET", body) =>
+      new Request(studioOrigin + path, {
+        method,
+        headers: {
+          Cookie: "__Host-liveward_session=" + Buffer.alloc(32, number).toString("base64url"),
+          Origin: studioOrigin,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          ...(ref ? { "X-Liveward-Account-Ref": ref } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+    const refA = (await (await handle(request(1, null, "/api/workspace/account-binding"))).json())
+      .accountRef;
+    const refB = (await (await handle(request(2, null, "/api/workspace/account-binding"))).json())
+      .accountRef;
+    assert.match(refA, /^w1_/);
+    assert.match(refB, /^w1_/);
+    const pathB = "/api/projects/" + B.projectId + "/metadata";
+    assert.equal((await handle(request(1, refA, pathB))).status, 404);
+    assert.equal((await handle(request(2, refA, pathB))).status, 409);
+    assert.deepEqual(await (await handle(request(2, refB, pathB))).json(), {
+      projectId: B.projectId,
+      title: "Synthetic",
+      metadataVersion: 1,
+      writeAllowed: true,
+    });
+    for (const [account, number] of [
+      [A, 1],
+      [B, 2],
+    ]) {
+      const store = createProjectMetadataStore(source, {
+        expectedAccountId: account.accountId,
+        sourceFence: { sourceId, incarnation },
+      });
+      const first = {
+        sessionDigest: account.sessionDigest,
+        now: Date.now(),
+        projectId: account.projectId,
+        operationId: uid(),
+        expectedMetadataVersion: 1,
+        title: "Private " + number,
+      };
+      const path = "/api/projects/" + account.projectId + "/metadata";
+      const ref = number === 1 ? refA : refB;
+      const intent = {
+        operationId: first.operationId,
+        expectedMetadataVersion: 1,
+        title: first.title,
+      };
+      const response = await handle(request(number, ref, path, "PATCH", intent));
+      assert.equal(response.status, 200);
+      const result = { status: "ok", ...(await response.json()) };
+      assert.equal(result.status, "ok");
+      assert.deepEqual(await store.checkRename(first), result);
+      // A cancellation marker is retained and included in restore evidence,
+      // but does not change the name or its metadata version.
+      const cancelId = uid();
+      const cancelledHash = createHash("sha256")
+        .update(JSON.stringify(["rename", account.projectId, "Unsent", 2]))
+        .digest("hex");
+      const cancel = {
+        operationId: cancelId,
+        expectedMetadataVersion: 2,
+        contentHash: cancelledHash,
+      };
+      const marker = await handle(request(number, ref, path + "/cancel", "POST", cancel));
+      assert.equal(marker.status, 200);
+      assert.deepEqual(await marker.json(), {
+        cancelled: { projectId: account.projectId, ...cancel },
+      });
+      assert.equal(
+        (
+          await handle(
+            request(number, ref, path, "PATCH", {
+              operationId: cancelId,
+              expectedMetadataVersion: 2,
+              title: "Unsent",
+            }),
+          )
+        ).status,
+        409,
+      );
+      assert.equal((await store.read(first)).metadataVersion, 2);
+      if (account === B) {
+        oldB = result;
+        env.WORKSPACE_PROJECT_METADATA = "off";
+        const paused = await mount(await verify());
+        const pausedResponse = await paused(
+          request(number, ref, path, "PATCH", {
+            operationId: uid(),
+            expectedMetadataVersion: 2,
+            title: "Blocked",
+          }),
+        );
+        assert.equal(pausedResponse.status, 409);
+        assert.deepEqual(await pausedResponse.json(), { error: "metadata_paused" });
+        const checked = await paused(request(number, ref, path + "/check", "POST", intent));
+        assert.equal(checked.status, 200);
+        assert.deepEqual(await checked.json(), { receipt: oldB.receipt });
+        const next = {
+          ...first,
+          operationId: uid(),
+          expectedMetadataVersion: 2,
+          title: "Newest B",
+        };
+        env.WORKSPACE_PROJECT_METADATA = "on";
+        const reopened = await mount(await verify());
+        assert.equal(
+          (
+            await reopened(
+              request(number, ref, path, "PATCH", {
+                operationId: next.operationId,
+                expectedMetadataVersion: 2,
+                title: next.title,
+              }),
+            )
+          ).status,
+          200,
+        );
+        assert.deepEqual(await store.checkRename(first), oldB);
+        assert.deepEqual(await store.read(first), {
+          status: "ok",
+          projectId: B.projectId,
+          title: "Newest B",
+          metadataVersion: 3,
+        });
+      }
+    }
+  }
   const expectedBudget = await captureRollingBudgetEvidence(source, mode);
   const expectedB = await captureRevisionEvidence(source, {
     ...mode,
     owner: B.accountId,
     includeRolling: true,
+    includeMetadata: withMetadata,
   });
-  assert.equal(expectedB.version, 4);
+  assert.equal(expectedB.version, withMetadata ? 6 : 4);
+  if (withMetadata) assert.equal(expectedB.metadataCount, 3);
   assert.equal(expectedB.rollingCount, 1);
   assert.equal(expectedBudget.writes, 2);
   const protectedSubject = B.subject;
@@ -307,6 +519,26 @@ try {
     null,
   );
   assert.equal(await read(source, "SELECT id FROM auth_accounts WHERE id=?", A.accountId), null);
+  if (withMetadata) {
+    assert.equal(
+      await read(
+        source,
+        "SELECT operation_id FROM workspace_metadata_operations WHERE owner=?",
+        A.accountId,
+      ),
+      null,
+    );
+    assert.equal(
+      (
+        await read(
+          source,
+          "SELECT COUNT(*) AS count FROM workspace_metadata_operations WHERE owner=?",
+          B.accountId,
+        )
+      ).count,
+      3,
+    );
+  }
   assert.deepEqual(await captureRollingBudgetEvidence(source, mode), expectedBudget);
   assert.deepEqual(await checkWorkspaceAccounting(source, { ...mode, rollingAutosave: true }), {
     status: "consistent",
@@ -411,11 +643,32 @@ try {
     ),
     null,
   );
+  if (withMetadata) {
+    assert.equal(
+      await read(
+        target,
+        "SELECT operation_id FROM workspace_metadata_operations WHERE owner=?",
+        A.accountId,
+      ),
+      null,
+    );
+    assert.equal(
+      (
+        await read(
+          target,
+          "SELECT COUNT(*) AS count FROM workspace_metadata_operations WHERE owner=?",
+          B.accountId,
+        )
+      ).count,
+      3,
+    );
+  }
   const bundle = {
     sweep,
     expectedOwners: [{ owner: B.accountId, evidence: expectedB }],
     fixtureSchemaPin,
     includeRolling: true,
+    includeMetadata: withMetadata,
     expectedRollingBudget: expectedBudget,
   };
   const valid = await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle);
@@ -426,6 +679,7 @@ try {
     projectsChecked: 1,
     revisionsChecked: 1,
     rollingChecked: 1,
+    ...(withMetadata ? { metadataChecked: 3 } : {}),
     receiptsChecked: 1,
   });
   assert.equal(
@@ -447,8 +701,27 @@ try {
   });
   await run(target, "UPDATE workspace_rolling_daily_budget SET accepted_writes=2");
   assert.deepEqual(await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle), valid);
+  if (withMetadata) {
+    assert.deepEqual(
+      await verifyWorkspaceRestoreEvidenceBundle(target, ledger, {
+        ...bundle,
+        includeMetadata: false,
+      }),
+      { status: "frozen", packetComplete: false, reason: "expected_inventory" },
+    );
+    await run(target, "UPDATE workspace_projects SET metadata_version=2 WHERE id=?", B.projectId);
+    assert.deepEqual(await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle), {
+      status: "frozen",
+      packetComplete: false,
+      reason: "workspace_evidence",
+    });
+    await run(target, "UPDATE workspace_projects SET metadata_version=3 WHERE id=?", B.projectId);
+    assert.deepEqual(await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle), valid);
+  }
   console.log(
-    "PASS actual D1 operator close + erase + stopped artifact replay: erased owner's working slot gone, survivor exact, v4 bundle and global counter verified while source frozen",
+    withMetadata
+      ? "PASS actual D1 operator close + erase + stopped artifact replay: erased metadata receipts and cancel markers gone; survivor v6 exact receipt chain, cancel marker and working slot; tampered version refused; source frozen"
+      : "PASS actual D1 operator close + erase + stopped artifact replay: erased owner's working slot gone, survivor exact, v4 bundle and global counter verified while source frozen",
   );
 } finally {
   await restore?.close();

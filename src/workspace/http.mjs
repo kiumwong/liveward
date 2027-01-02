@@ -1,6 +1,7 @@
 import {
   workspaceModeAllowed,
   workspaceRollingCapability,
+  workspaceMetadataCapability,
 } from "../workspace-production-policy.mjs";
 import { allowSessionMutation } from "../auth/request-security.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
@@ -197,6 +198,9 @@ export function createWorkspaceHttp({
   // passes exactly true; off, those routes don't exist (404).
   sectionEditing = false,
   historyRestore = false,
+  // Explicit local rehearsal; production requires process-local attested
+  // capability from separately reviewed metadata DDL pins.
+  projectMetadata = false,
   // Rolling working-copy routes are local review only until schema, restore,
   // erasure and release gates are independently accepted.
   rollingAutosave = false,
@@ -209,6 +213,10 @@ export function createWorkspaceHttp({
           writeAllowed: rollingAutosave === true && rollingWritesAllowed === true,
         }
       : workspaceRollingCapability(mode);
+  const metadataCapability =
+    mode === "test"
+      ? { available: projectMetadata === true, writeAllowed: projectMetadata === true }
+      : workspaceMetadataCapability(mode);
   return async function handle(request) {
     const url = new URL(request.url);
     // Groups: 1 project, 2 sub-route, 3 historical source, 4 restore suffix, 5 operation, 6 draft action, 7 revision.
@@ -221,7 +229,13 @@ export function createWorkspaceHttp({
     const rollingMatch = /^\/api\/projects\/([^/]+)\/rolling-draft(?:\/(promote|discard))?$/.exec(
       url.pathname,
     );
-    if (!match && !bindingRoute && !rollingMatch && !capabilityRoute) return null;
+    const metadataMatch =
+      /^\/api\/projects\/([^/]+)\/metadata(?:\/(check|cancel)|\/operations\/([^/]+))?$/.exec(
+        url.pathname,
+      );
+    if (!match && !bindingRoute && !rollingMatch && !capabilityRoute && !metadataMatch) return null;
+    if (metadataMatch && (!metadataCapability.available || !bindStores))
+      return error("not_found", 404);
     if (
       (rollingMatch && !capability.available) ||
       ((rollingMatch || capabilityRoute) && !bindStores)
@@ -237,6 +251,8 @@ export function createWorkspaceHttp({
         url.search ||
         (match?.[1] && !uuid.test(match[1])) ||
         (rollingMatch?.[1] && !isRevisionUuid(rollingMatch[1])) ||
+        (metadataMatch?.[1] && !isRevisionUuid(metadataMatch[1])) ||
+        (metadataMatch?.[3] && !isRevisionUuid(metadataMatch[3])) ||
         (match?.[5] && !REVISION_UUID.test(match[5])) ||
         (match?.[7] && !REVISION_UUID.test(match[7])) ||
         (match?.[3] && !REVISION_UUID.test(match[3]))
@@ -248,6 +264,22 @@ export function createWorkspaceHttp({
         action = method === "GET" ? "accountBinding" : null;
       } else if (capabilityRoute) {
         action = method === "GET" ? "rollingCapability" : null;
+      } else if (metadataMatch) {
+        action = metadataMatch[3]
+          ? method === "GET"
+            ? "metadataReceipt"
+            : null
+          : metadataMatch[2]
+            ? method === "POST"
+              ? metadataMatch[2] === "cancel"
+                ? "metadataCancel"
+                : "metadataCheck"
+              : null
+            : method === "GET"
+              ? "metadataRead"
+              : method === "PATCH"
+                ? "metadataRename"
+                : null;
       } else if (rollingMatch) {
         action =
           rollingMatch[2] === "promote"
@@ -353,7 +385,9 @@ export function createWorkspaceHttp({
             request,
             ["saveDocument", "rollingPut", "rollingPromote"].includes(action)
               ? MAX_DOCUMENT_REQUEST_BYTES
-              : maximumBody,
+              : metadataMatch
+                ? 2048
+                : maximumBody,
           );
         } catch {
           return error("invalid_request", 400);
@@ -363,6 +397,7 @@ export function createWorkspaceHttp({
       let revisions = legacyRevisions;
       let restore;
       let rolling;
+      let metadata;
       // The bound local adapter checks the displayed account before *every*
       // scoped operation. The ref is a precondition, not authorization.
       // bindStores uses the verified server owner and rechecks it in SQL.
@@ -393,7 +428,7 @@ export function createWorkspaceHttp({
           new Date(authorizedUntil).toISOString() !== result.expiresAt
         )
           return error("outcome_unconfirmed", 503);
-        ({ store, revisions, restore, rolling } = bindStores(result.accountId));
+        ({ store, revisions, restore, rolling, metadata } = bindStores(result.accountId));
       }
       // Take the server timestamp after reading potentially slow request bodies
       // and resolving the binding; never admit a backwards clock or stale ref.
@@ -409,6 +444,115 @@ export function createWorkspaceHttp({
       const context = { sessionDigest, now };
       if (capabilityRoute)
         return json({ available: capability.available, writeAllowed: capability.writeAllowed });
+      if (metadataMatch) {
+        if (!metadata) return error("outcome_unconfirmed", 503);
+        if (
+          ["metadataRename", "metadataCancel"].includes(action) &&
+          !metadataCapability.writeAllowed
+        )
+          return error("metadata_paused", 409);
+        const projectId = metadataMatch[1];
+        const input = { ...context, projectId };
+        let result;
+        if (action === "metadataRead") {
+          result = await metadata.read(input);
+          if (result?.status === "ok") {
+            if (
+              result.projectId !== projectId ||
+              !validTitle(result.title) ||
+              !validDraftVersion(result.metadataVersion)
+            )
+              return error("outcome_unconfirmed", 503);
+            return json({
+              projectId,
+              title: result.title,
+              metadataVersion: result.metadataVersion,
+              writeAllowed: metadataCapability.writeAllowed,
+            });
+          }
+        } else if (["metadataReceipt", "metadataCancel"].includes(action)) {
+          if (action === "metadataCancel") {
+            if (
+              !exactKeys(body, ["operationId", "expectedMetadataVersion", "contentHash"]) ||
+              !isRevisionUuid(body.operationId) ||
+              !validDraftVersion(body.expectedMetadataVersion) ||
+              body.expectedMetadataVersion < 1 ||
+              !/^[0-9a-f]{64}$/.test(body.contentHash ?? "")
+            )
+              return error("invalid_request", 400);
+            result = await metadata.cancel({ ...input, ...body });
+          } else result = await metadata.receipt({ ...input, operationId: metadataMatch[3] });
+          const expectedOperation =
+            action === "metadataCancel" ? body.operationId : metadataMatch[3];
+          if (result?.status === "cancelled") {
+            if (
+              result.projectId !== projectId ||
+              result.operationId !== expectedOperation ||
+              !validDraftVersion(result.expectedMetadataVersion) ||
+              result.expectedMetadataVersion < 1 ||
+              !/^[0-9a-f]{64}$/.test(result.contentHash ?? "") ||
+              (action === "metadataCancel" &&
+                (result.expectedMetadataVersion !== body.expectedMetadataVersion ||
+                  result.contentHash !== body.contentHash))
+            )
+              return error("outcome_unconfirmed", 503);
+            return json({
+              cancelled: {
+                projectId,
+                operationId: expectedOperation,
+                expectedMetadataVersion: result.expectedMetadataVersion,
+                contentHash: result.contentHash,
+              },
+            });
+          }
+          if (result?.status === "ok") {
+            const receipt = result.receipt;
+            if (
+              !exactKeys(receipt, ["projectId", "operationId", "title", "metadataVersion"]) ||
+              receipt.projectId !== projectId ||
+              receipt.operationId !== expectedOperation ||
+              !validTitle(receipt.title) ||
+              receipt.title.length > 65 ||
+              !validDraftVersion(receipt.metadataVersion) ||
+              receipt.metadataVersion < 2
+            )
+              return error("outcome_unconfirmed", 503);
+            return json({ receipt });
+          }
+        } else {
+          if (
+            !exactKeys(body, ["operationId", "expectedMetadataVersion", "title"]) ||
+            !isRevisionUuid(body.operationId) ||
+            !validDraftVersion(body.expectedMetadataVersion) ||
+            typeof body.title !== "string" ||
+            !body.title.trim() ||
+            body.title.trim().length > 65 ||
+            !body.title.isWellFormed() ||
+            Array.from(body.title.trim()).some(
+              (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
+            )
+          )
+            return error("invalid_request", 400);
+          const args = { ...input, ...body };
+          result = await (action === "metadataCheck"
+            ? metadata.checkRename(args)
+            : metadata.rename(args));
+          if (result?.status === "ok") {
+            const receipt = result.receipt;
+            if (
+              !exactKeys(receipt, ["projectId", "operationId", "title", "metadataVersion"]) ||
+              receipt.projectId !== projectId ||
+              receipt.operationId !== body.operationId ||
+              receipt.title !== body.title.trim() ||
+              receipt.metadataVersion !== body.expectedMetadataVersion + 1
+            )
+              return error("outcome_unconfirmed", 503);
+            return json({ receipt });
+          }
+        }
+        if (result?.status === "invalid") return error("invalid_request", 400);
+        return resultResponse(result, action);
+      }
       if (rollingMatch) {
         if (!rolling) return error("outcome_unconfirmed", 503);
         if (action === "rollingPut" && !capability.writeAllowed)

@@ -2,9 +2,16 @@ import { studioModeAllowed, studioJournalPrefix } from "./studio-client-mode.mjs
 // Local-only IndexedDB journal for pending save identity. No HTML, brief,
 // email, account profile, cookie, or credential is stored. Transactions
 // provide cross-tab reservation and compare-and-clear semantics.
-export function createWorkspaceJournal({ indexedDB, name, mode, rollingAutosave = false } = {}) {
+export function createWorkspaceJournal({
+  indexedDB,
+  name,
+  mode,
+  rollingAutosave = false,
+  recordKind = "save",
+} = {}) {
   if (
     !studioModeAllowed(mode) ||
+    !["save", "metadata"].includes(recordKind) ||
     !indexedDB ||
     typeof name !== "string" ||
     !name.startsWith(studioJournalPrefix(mode))
@@ -53,6 +60,19 @@ export function createWorkspaceJournal({ indexedDB, name, mode, rollingAutosave 
       });
     },
     reserve(record) {
+      // Separate database namespace and record shape. No private name is
+      // stored, only a hash of the exact intent and its CAS version.
+      if (recordKind === "metadata") {
+        const { projectId, operationId, expectedMetadataVersion, contentHash } = record;
+        return transact("readwrite", (store, done) => {
+          const get = store.get(projectId);
+          get.onsuccess = () => {
+            if (get.result) return done(false);
+            store.add({ projectId, operationId, expectedMetadataVersion, contentHash });
+            done(true);
+          };
+        });
+      }
       // Only the approved metadata keys can ever reach the database.
       const { projectId, operationId, baseRevisionId, draftVersion, contentHash, rollingToken } =
         record;
