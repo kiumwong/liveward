@@ -9,12 +9,13 @@ import { MAX_REVISIONS } from "./revisions.mjs";
 import {
   MAX_MANIFEST_BYTES,
   exactSectionKeys,
+  storedRevision,
   storedSections,
   validateManifest,
 } from "../section.mjs";
 import { liftSectionPhotos } from "../section-photo-lift.mjs";
 import { MAX_DOCUMENT_REQUEST_BYTES, validPrivateDocument } from "./document.mjs";
-import { addSection, editSection, isStructured, revisionHtml } from "./section-edit.mjs";
+import { addSection, editSection, editTheme, isStructured, revisionHtml } from "./section-edit.mjs";
 import { revisionProblems } from "../section-rules.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -112,17 +113,14 @@ function checkRevision(revision, revisionId) {
       throw Error("Invalid private document");
     return revision;
   }
-  if (!exactKeys(revision, ["id", "sectionContractVersion", "sections"]))
-    throw Error("Invalid draft shape");
+  const keys = ["id", "sectionContractVersion", "sections"];
+  if (Object.hasOwn(revision, "theme")) keys.push("theme");
+  if (!exactKeys(revision, keys)) throw Error("Invalid draft shape");
   validateManifest(revision);
   if (
     revision.sections.some((s) => !exactSectionKeys(s)) ||
-    new TextEncoder().encode(
-      JSON.stringify({
-        sectionContractVersion: revision.sectionContractVersion,
-        sections: revision.sections,
-      }),
-    ).byteLength > MAX_REVISION_BYTES
+    new TextEncoder().encode(JSON.stringify(storedRevision(revision))).byteLength >
+      MAX_REVISION_BYTES
   )
     throw Error("Invalid draft shape");
   return revision;
@@ -223,7 +221,7 @@ export function createWorkspaceHttp({
     const url = new URL(request.url);
     // Groups: 1 project, 2 sub-route, 3 historical source, 4 restore suffix, 5 operation, 6 draft action, 7 revision.
     const match =
-      /^\/api\/projects(?:\/([^/]+)(\/history(?:\/([^/]+)(\/restore)?)?|\/draft(?:\/operations\/([^/]+)|\/(section|section-preview|section-add|section-add-preview|undo|redo))?|\/revisions\/([^/]+))?)?$/.exec(
+      /^\/api\/projects(?:\/([^/]+)(\/history(?:\/([^/]+)(\/restore)?)?|\/draft(?:\/operations\/([^/]+)|\/(section|section-preview|section-add|section-add-preview|theme|theme-preview|undo|redo))?|\/revisions\/([^/]+))?)?$/.exec(
         url.pathname,
       );
     const bindingRoute = url.pathname === "/api/workspace/account-binding";
@@ -313,6 +311,8 @@ export function createWorkspaceHttp({
                 "section-preview": "previewSection",
                 "section-add": "applyAddSection",
                 "section-add-preview": "previewAddSection",
+                theme: "applyTheme",
+                "theme-preview": "previewTheme",
                 undo: "undo",
                 redo: "redo",
               }[match[6]];
@@ -719,7 +719,17 @@ export function createWorkspaceHttp({
           draftVersion: result.draftVersion,
         });
       }
-      if (["readRevision", "previewSection", "applySection", "undo", "redo"].includes(action)) {
+      if (
+        [
+          "readRevision",
+          "previewSection",
+          "applySection",
+          "previewTheme",
+          "applyTheme",
+          "undo",
+          "redo",
+        ].includes(action)
+      ) {
         // Section editing and revision reads exist only on the bound account
         // adapter, like history (#69).
         if (!bindStores) return error("not_found", 404);
@@ -778,6 +788,48 @@ export function createWorkspaceHttp({
           if (typeof html !== "string") return invalidEdit("invalid_text");
           return json({ revision, html });
         }
+        const result = await revisions.apply({
+          ...context,
+          projectId: match[1],
+          operationId: body.operationId,
+          baseRevisionId: body.baseRevisionId,
+          draftVersion: body.draftVersion,
+          revision: { ...edited.revision, id: "draft" },
+        });
+        if (result?.status === "invalid") return error("invalid_request", 400);
+        if (result?.status !== "ok") return resultResponse(result, action);
+        if (!isRevisionUuid(result.revisionId) || result.draftVersion !== body.draftVersion + 1)
+          return error("outcome_unconfirmed", 503);
+        return json({ revisionId: result.revisionId, draftVersion: result.draftVersion });
+      }
+      // Colours (#68): the same base, compare-and-swap and receipt rules as a
+      // section edit. Preview writes nothing.
+      if (action === "previewTheme" || action === "applyTheme") {
+        const keys =
+          action === "applyTheme"
+            ? ["operationId", "baseRevisionId", "draftVersion", "theme"]
+            : ["baseRevisionId", "theme"];
+        if (
+          !exactKeys(body, keys) ||
+          !isRevisionUuid(body.baseRevisionId) ||
+          (action === "applyTheme" &&
+            (!isRevisionUuid(body.operationId) || !validDraftVersion(body.draftVersion)))
+        )
+          return error("invalid_request", 400);
+        const base = await revisions.revisionAt({
+          ...context,
+          projectId: match[1],
+          revisionId: body.baseRevisionId,
+        });
+        if (base?.status !== "ok") return resultResponse(base, action);
+        if (base.revisionId !== body.baseRevisionId) return error("outcome_unconfirmed", 503);
+        const stored = checkRevision(base.revision, body.baseRevisionId);
+        if (!isStructured(stored)) return error("not_structured", 409);
+        const edited = editTheme(stored, body.theme);
+        if (!edited.ok) return invalidEdit(edited.code);
+        if (action === "previewTheme")
+          return json({ revision: { ...edited.revision, id: "rev-candidate" }, html: edited.html });
+        if (!edited.changed) return invalidEdit("empty_edit");
         const result = await revisions.apply({
           ...context,
           projectId: match[1],

@@ -779,6 +779,15 @@ export function createStudioMount({
     }
   }
 
+  // History refuses an absent verified head or a busy canonical write.
+  // Reflect that same guard on the actual button, including async gaps
+  // before the next render; otherwise a person's click is silently lost.
+  const syncHistoryButton = () => {
+    historyBtn.disabled = canonicalAdapter.enabled
+      ? !canonicalHead || canonicalBusy || restorePending()
+      : historyRestoreEnabled && restorePending();
+  };
+
   const render = () => {
     const identityActive = session.identity?.status === "active";
     const quota = quotaState
@@ -880,10 +889,8 @@ export function createStudioMount({
     historyBtn.hidden = onDashboard || !identityActive || !hasActiveProject;
     historyEl.hidden = onDashboard || !identityActive || !hasActiveProject;
     if (restorePanelHost) restorePanelHost.hidden = historyEl.hidden;
-    if (historyRestoreEnabled) {
-      historyBtn.disabled = restorePending();
-      checkBtn.disabled = restorePending();
-    }
+    syncHistoryButton();
+    if (historyRestoreEnabled) checkBtn.disabled = restorePending();
     if (publishNoteEl)
       publishNoteEl.hidden = inV8Editor || onDashboard || !identityActive || !hasActiveProject;
     const rollingView = rollingController?.view();
@@ -1903,6 +1910,7 @@ export function createStudioMount({
     const current = ++canonicalSelection;
     canonicalCapacity = false;
     canonicalHead = null; // no Save while the new exact reopen is pending
+    syncHistoryButton();
     canonicalStructuredHead = false;
     confirmedRollingBaseHtml = null;
     rollingController?.clear({ silent: true });
@@ -2301,6 +2309,7 @@ export function createStudioMount({
       if (editorBuffer.view().dirty || original !== editorBuffer.view().html) {
         let next = original;
         canonicalBusy = true;
+        syncHistoryButton();
         try {
           const { prepareNewSavedFavicon } = await import("./v1-favicon.mjs");
           next = await prepareNewSavedFavicon(original, { siteName: canonicalSiteTitle });
@@ -2308,7 +2317,10 @@ export function createStudioMount({
           // If the optional candidate cannot load, keep the original Save path.
           next = original;
         } finally {
-          if (selection === canonicalSelection) canonicalBusy = false;
+          if (selection === canonicalSelection) {
+            canonicalBusy = false;
+            syncHistoryButton();
+          }
         }
         if (
           selection !== canonicalSelection ||
@@ -3313,11 +3325,15 @@ export function createStudioMount({
       if (!head || canonicalBusy || restorePending() || !identityMatches(binding))
         return { action: "blocked", reason: "no_project_or_busy", unknown: saveUnknown };
       canonicalBusy = true;
+      syncHistoryButton();
       let result;
       try {
         result = await canonicalAdapter.check(head.projectId);
       } finally {
-        if (selection === canonicalSelection) canonicalBusy = false;
+        if (selection === canonicalSelection) {
+          canonicalBusy = false;
+          syncHistoryButton();
+        }
       }
       if (selection !== canonicalSelection || canonicalHead !== head || !identityMatches(binding))
         return { action: "discard", reason: "stale_selection", unknown: saveUnknown };
