@@ -2641,12 +2641,12 @@ function refineOutboundLength() {
   refineOutboundCache = { html, length };
   return length;
 }
-function currentRefineReadiness() {
+function currentRefineReadiness({ ignoreOwnInFlight = false } = {}) {
   return refineReadiness({
     joinedMode,
     auth: pilotTokenPresent(),
     busy,
-    inFlight: joinedRefineInFlight,
+    inFlight: ignoreOwnInFlight ? false : joinedRefineInFlight,
     // Joined mode requires an open account website; the legacy session
     // draft has no project id until it is first saved/switched.
     projectId: currentProjectId ?? (!joinedMode && draftRevision > 0 ? "session-draft" : null),
@@ -2678,14 +2678,19 @@ function updateRefineReady() {
 // ("Create or open a website… press Create again"). Nothing is sent when
 // this refuses. The join wrapper maps the reason to panel copy.
 function refinePreflight() {
-  const readiness = currentRefineReadiness();
+  // The join wrapper marks this very submission in flight (progress +
+  // double-submit fence) before dispatch reaches this preflight, so
+  // readiness here must ignore that own flag or every joined refinement
+  // refuses itself as already running and nothing is ever sent. A second
+  // press is still fenced by the wrapper and by the generation client's
+  // active guard, which run before this preflight.
+  const readiness = currentRefineReadiness({ ignoreOwnInFlight: true });
   if (readiness.enabled) {
     if (!complete(html)) return { ok: false, reason: "page_incomplete" };
     return { ok: true, reason: null, outboundLength: refineOutboundLength() };
   }
-  // In-flight/busy are the wrapper's local_busy, not a preflight refusal.
-  if (readiness.reason === "in_flight" || readiness.reason === "busy")
-    return { ok: false, reason: "generation_in_flight" };
+  // Busy with another editor operation is the wrapper's local_busy.
+  if (readiness.reason === "busy") return { ok: false, reason: "generation_in_flight" };
   return {
     ok: false,
     reason: readiness.reason,

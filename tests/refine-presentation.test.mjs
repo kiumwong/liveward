@@ -259,6 +259,12 @@ test("wiring: readiness recomputes on render/input/reopen and never reads the Cr
   assert.match(app, /setCanonicalBrief:[\s\S]*?updateCreationReady\(\)/);
   assert.match(app, /refinePreflight: \(\) => refinePreflight\(\)/);
   assert.match(app, /setRefineInFlight:/);
+  // Regression (hosted validate, Jan 1): the wrapper marks this submission
+  // in flight before dispatch, so preflight must ignore its own flag or
+  // every joined refinement refuses itself and no request is sent. The
+  // Gemini native journey covers the end-to-end dispatch.
+  assert.match(app, /currentRefineReadiness\(\{ ignoreOwnInFlight: true \}\)/);
+  assert.match(app, /inFlight: ignoreOwnInFlight \? false : joinedRefineInFlight/);
   assert.match(app, /outbound\.html\.length > REFINE_HTML_MAX/);
   const join = read("public/join/studio-join.mjs");
   assert.match(join, /seam\.refinePreflight\(\)/);

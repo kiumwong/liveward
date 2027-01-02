@@ -201,7 +201,10 @@ export async function runGeminiJourney({
         box.value = "Make it warmer";
         box.dispatchEvent(new Event("input", { bubbles: true }));
         const button = document.getElementById("refine");
-        button.disabled = false; // the fixture reopened the page without editing it first
+        // Actual-button regression: reopening the saved page and typing
+        // must enable Refine on its own (no forced enabled state), and
+        // the click must dispatch exactly once.
+        if (button.disabled) throw new Error("Refine stayed disabled after reopen + typing");
         button.click();
       });
       await refined;
