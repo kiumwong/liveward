@@ -12,7 +12,7 @@ const API = "https://generativelanguage.googleapis.com/v1beta/";
 const TIMEOUT_MS = 170_000;
 const AGENT_MAX_TOKENS = 90_000; // under its free 100,000 tokens a minute
 const AGENT_CHECK_MS = 10_000;
-const AGENT_CHECKS = 30; // five minutes, and few enough requests for one Worker call
+const AGENT_LIMIT_MS = 300_000; // at most 30 checks, few enough requests for one Worker call
 const MAX_RESPONSE_CHARS = 1_048_576;
 
 // Every model with a free tier that writes text, from Google's pricing page on
@@ -135,27 +135,35 @@ const agent = {
       store: true,
     },
   }),
-  async finish(started, send, wait) {
+  async finish(started, send, wait, now) {
     const safe = (value) => typeof value === "string" && /^[\w-]{1,300}$/.test(value);
     if (!safe(started?.id)) throw Error("agent did not start");
     const run = API + "interactions/" + started.id;
     const tidy = (method, url) => send(method, url).catch(() => null);
     let data = started;
-    try {
-      for (let i = 0; i < AGENT_CHECKS && data.status === "in_progress"; i++) {
-        await wait(AGENT_CHECK_MS);
-        data = (await tidy("GET", run)) ?? data; // one missed check isn't a failure
-      }
-      if (data.status === "in_progress") throw Error("agent timed out"); // these words decide the reason shown
-      return data;
-    } finally {
-      if (data.status === "in_progress") await tidy("POST", run + "/cancel");
+    const ended = () => !["in_progress", "requires_action"].includes(data.status);
+    const check = async (ms) => {
+      await wait(ms);
+      data = (await tidy("GET", run)) ?? data; // one missed check isn't a failure
+    };
+    const deadline = now() + AGENT_LIMIT_MS; // real time, slow checks included
+    while (!ended() && now() < deadline) await check(AGENT_CHECK_MS);
+    const late = !ended();
+    if (late) {
+      await tidy("POST", run + "/cancel");
+      for (let i = 0; i < 3 && !ended(); i++) await check(2_000);
+    }
+    // Deleting a run that may still be going would hide it, so that one is left for
+    // Google to end: the token cap bounds it and nothing it writes is ever read.
+    if (ended()) {
       const sandbox = data.environment_id ?? started.environment_id;
       await Promise.all([
         tidy("DELETE", run),
         safe(sandbox) ? tidy("DELETE", API + "environments/" + sandbox) : null,
       ]);
-    }
+    } else console.warn("Liveward Antigravity stop not confirmed");
+    if (late) throw Error("agent timed out"); // these words decide the reason shown
+    return data;
   },
   read(data) {
     if (data.status === "incomplete") return reply("length", "");
@@ -170,7 +178,7 @@ const callFor = (id) =>
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Null unless switched on with both private settings present. One call per attempt, never retried.
-export function geminiTesting(env, fetchImpl = globalThis.fetch, wait = pause) {
+export function geminiTesting(env, fetchImpl = globalThis.fetch, wait = pause, now = Date.now) {
   const founder = founderAllowanceAccount(env?.FOUNDER_ALLOWANCE_ACCOUNT_ID);
   const key = env?.GEMINI_API_KEY;
   if (env?.GEMINI_IN_CREATE !== "founder") return null;
@@ -197,7 +205,7 @@ export function geminiTesting(env, fetchImpl = globalThis.fetch, wait = pause) {
             },
             ...(payload ? { body: JSON.stringify(payload) } : {}),
             redirect: "manual",
-            signal: AbortSignal.timeout(payload && call !== agent ? TIMEOUT_MS : 30_000),
+            signal: AbortSignal.timeout(call !== agent ? TIMEOUT_MS : payload ? 30_000 : 10_000),
           });
           if (!res.ok) {
             // Never surface the provider's body: it can echo the prompt.
@@ -209,7 +217,7 @@ export function geminiTesting(env, fetchImpl = globalThis.fetch, wait = pause) {
           return raw ? JSON.parse(raw) : null;
         };
         const data = await send("POST", url, body);
-        return call.read(call.finish ? await call.finish(data, send, wait) : data);
+        return call.read(call.finish ? await call.finish(data, send, wait, now) : data);
       },
     }),
   });

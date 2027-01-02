@@ -176,7 +176,7 @@ export function mountLanding({
     modelHint.textContent = option?.dataset.testing
       ? "For your testing only, on Google’s free tier. Google gets your idea, feature notes and inspiration details. It may use them to improve its products, and people may read them, so leave out personal or confidential details. Counts are requests Liveward recorded today against Google’s published free limit; Google may count differently. They restart at midnight Pacific time." +
         (wantedModel.startsWith("antigravity-")
-          ? " Antigravity can take up to five minutes. It works in a temporary Google workspace with no internet access, which Liveward then asks Google to delete."
+          ? " Antigravity can take up to five minutes. Google stores the request and a temporary workspace with no internet access. Liveward asks Google to delete both afterwards, but Google may keep a copy for a while."
           : "")
       : usualModelHint;
   };

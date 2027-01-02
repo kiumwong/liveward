@@ -59,6 +59,7 @@ const googleSays = (url, content = html) => {
   return { choices: [{ finish_reason: "stop", message: { content } }] };
 };
 
+let clock = 0;
 function generation({ accountId = founder, settings = env, google, countRequest } = {}) {
   const calls = { google: [], agent: [], cloudflare: [], reserved: [], finished: [] };
   const handle = createAccountGenerationHttp({
@@ -93,9 +94,10 @@ function generation({ accountId = founder, settings = env, google, countRequest 
           calls.agent.push(init.method + " " + url.split("/v1beta/")[1]);
           if (init.method !== "GET") return new Response("");
         } else calls.google.push({ url, init, body: JSON.parse(init.body) });
-        return google ? google(url) : Response.json(googleSays(url));
+        return google ? google(url, init) : Response.json(googleSays(url));
       },
-      async () => {},
+      async (ms) => void (clock += ms),
+      () => clock,
     ),
     countRequest,
     deliveryDb: {
@@ -164,19 +166,36 @@ test("the founder can generate with every listed Gemini model, outside the Cloud
   ]);
 });
 
-test("an Antigravity run that takes too long is stopped, deleted and never resent", async () => {
-  const google = () => Response.json({ id: "run-1", status: "in_progress" });
-  const g = generation({ google });
-  assert.deepEqual(await g.send({ model: "antigravity-preview-09-2026" }), {
-    status: "failed_counted",
-    reason: "ai_timeout",
-  });
-  assert.equal(g.calls.google.length, 1);
-  assert.equal(g.calls.agent.filter((c) => c.startsWith("GET")).length, 30);
-  assert.deepEqual(g.calls.agent.slice(-2), [
+test("an Antigravity run that takes too long is stopped, and deleted only once it ended", async () => {
+  const late = async (statusAfterCancel, dropped = () => false) => {
+    let status = "in_progress";
+    let checks = 0;
+    const g = generation({
+      google: (url) => {
+        if (url.endsWith("/run-1") && dropped(++checks)) return new Response("", { status: 503 });
+        return Response.json({ id: "run-1", status });
+      },
+    });
+    const push = g.calls.agent.push.bind(g.calls.agent);
+    g.calls.agent.push = (call) => {
+      if (call.endsWith("/cancel")) status = statusAfterCancel;
+      return push(call);
+    };
+    const result = await g.send({ model: "antigravity-preview-09-2026" });
+    assert.deepEqual(result, { status: "failed_counted", reason: "ai_timeout" });
+    assert.equal(g.calls.google.length, 1, "never sent twice");
+    return g.calls.agent;
+  };
+  const stopped = await late("cancelled", (n) => n === 2);
+  assert.equal(stopped.filter((c) => c.startsWith("GET")).length, 31);
+  assert.deepEqual(stopped.slice(-3), [
     "POST interactions/run-1/cancel",
+    "GET interactions/run-1",
     "DELETE interactions/run-1",
   ]);
+  const unconfirmed = await late("in_progress");
+  assert.ok(unconfirmed.includes("POST interactions/run-1/cancel"));
+  assert.ok(!unconfirmed.some((c) => c.startsWith("DELETE")));
 });
 
 test("a Gemma or Antigravity reply that isn't a finished page says why", async () => {
