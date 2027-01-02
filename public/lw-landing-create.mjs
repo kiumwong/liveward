@@ -189,6 +189,7 @@ export function quotaViewModel(view, options = {}) {
         ? `${line}. Creating is unavailable until the reset. ${resetCopy} Your idea is kept.`
         : line,
     canGenerate: g > 0 && !sharedOut,
+    computeExhausted: view.sharedComputeExhausted === true,
     guestGenerationEnabled: view.guestGenerationEnabled === true,
   });
 }
@@ -434,7 +435,7 @@ export function createLandingCreateController({
             ? Object.freeze({
                 ...result,
                 // Too little shared compute for this model; the default needs less.
-                ...(model.model && result.reason === "shared_compute"
+                ...(model.model && ["shared_compute", "testing_attempts"].includes(result.reason)
                   ? { modelLimited: true }
                   : {}),
                 resetAtUtc: nextQuotaResetAt(clock()).toISOString(),

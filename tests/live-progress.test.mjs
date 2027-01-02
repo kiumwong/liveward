@@ -80,7 +80,12 @@ function server({ run, google, liveModels = "", structured = false }) {
       },
     },
     gemini: geminiTesting(
-      { FOUNDER_ALLOWANCE_ACCOUNT_ID: account, GEMINI_API_KEY: "k", GEMINI_IN_CREATE: "founder" },
+      {
+        FOUNDER_ALLOWANCE_ACCOUNT_ID: account,
+        GEMINI_API_KEY: "k",
+        GEMINI_IN_CREATE: "founder",
+        GEMINI_ADDED_MODELS: "gemma-4-31b-it",
+      },
       async (_url, init) => {
         asked.push(JSON.parse(init.body));
         return google();
@@ -391,4 +396,20 @@ test("one change of stage is spoken once, by the stage line or by the words", ()
         assert.equal(spoken, 1, `${stage} at ${startsAt}, live ${live}`);
       }
     }
+});
+
+test("a Google model with another kind of call is never asked to stream", async () => {
+  const r = await create(
+    {
+      liveModels: "gemma-4-31b-it",
+      google: () =>
+        Response.json({
+          candidates: [{ finishReason: "STOP", content: { parts: [{ text: html }] } }],
+        }),
+    },
+    { model: "gemma-4-31b-it" },
+  );
+  assert.equal(r.result.status, "completed");
+  assert.equal("stream" in r.asked[0], false);
+  assert.deepEqual(r.frames, [{ stage: "sent", live: false }, { stage: "checking" }]);
 });

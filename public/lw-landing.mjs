@@ -161,10 +161,23 @@ export function mountLanding({
   const setModelChoice = (value) => {
     wantedModel = typeof value === "string" ? value : "auto";
     if (!modelSelect) return;
+    modelSelect.querySelector("[data-missing]")?.remove();
     const option = [...modelSelect.options].find((o) => o.value === wantedModel);
-    modelSelect.value = option ? wantedModel : "auto";
+    if (!option) {
+      // Never swap in another model silently: the person picks again.
+      const missing = doc.createElement("option");
+      missing.value = wantedModel;
+      missing.textContent = "Your chosen model isn’t available right now";
+      missing.dataset.missing = "true";
+      missing.disabled = true;
+      modelSelect.append(missing);
+    }
+    modelSelect.value = wantedModel;
     modelHint.textContent = option?.dataset.testing
-      ? "For your testing only, on Google’s free tier. Google may use what you send to improve its products, and people may read it, so leave out personal or confidential details."
+      ? "For your testing only, on Google’s free tier. Google gets your idea, feature notes and inspiration details. It may use them to improve its products, and people may read them, so leave out personal or confidential details. Counts are requests Liveward recorded today against Google’s published free limit; Google may count differently. They restart at midnight Pacific time." +
+        (wantedModel.startsWith("antigravity-")
+          ? " Antigravity can take up to five minutes. Google stores the request and a temporary workspace with no internet access. Liveward asks Google to delete both afterwards, but Google may keep a copy for a while."
+          : "")
       : usualModelHint;
   };
   // Models only this account may use. Asked again at every account check; the same
@@ -174,12 +187,32 @@ export function mountLanding({
     if (!modelSelect) return;
     const request = ++modelRequest;
     const show = (models) => {
-      for (const o of [...modelSelect.options]) if (o.dataset.testing) o.remove();
-      for (const { id, label, recommended } of models) {
+      for (const o of [...modelSelect.options]) {
+        if (o.dataset.testing) o.remove();
+        else if (o.dataset.label) o.textContent = o.dataset.label;
+      }
+      for (const { id, label, recommended, builtIn, used, perDay, left } of models) {
+        const number = (n) => n.toLocaleString("en-US");
+        const count = !Number.isInteger(used)
+          ? " · count unavailable"
+          : Number.isInteger(perDay)
+            ? ` · ${number(used)} of ${number(perDay)} used`
+            : ` · ${number(used)} used today`;
+        if (builtIn) {
+          const own = [...modelSelect.options].find(
+            (o) => o.value === id || (o.dataset.label ?? o.textContent) === "Default · " + label,
+          );
+          if (own) {
+            own.dataset.label ??= own.textContent;
+            own.textContent = own.dataset.label + count;
+          }
+          continue;
+        }
         const o = doc.createElement("option");
         o.value = id;
-        o.textContent = label + (recommended ? " · Recommended" : "");
+        o.textContent = label + (recommended ? " · Recommended" : "") + count;
         o.dataset.testing = "true";
+        if (Number.isInteger(left)) o.dataset.left = left;
         modelSelect.append(o);
       }
       setModelChoice(wantedModel);
@@ -189,6 +222,11 @@ export function mountLanding({
     if (request !== modelRequest) return;
     show(models);
   }
+  // After a Create, show the request it used.
+  const recountModels = () => {
+    if ([...(modelSelect?.options ?? [])].some((o) => o.dataset?.testing))
+      void refreshTestingModels(true);
+  };
   const briefFingerprint = () =>
     JSON.stringify({
       brief: brief.value,
@@ -2181,6 +2219,11 @@ export function mountLanding({
       announce("Shorten your idea or feature notes before creating.", "error");
       return;
     }
+    if (modelSelect?.selectedOptions?.[0]?.dataset.missing) {
+      announce("The model you chose isn’t available right now. Choose another model.", "error");
+      modelSelect.focus();
+      return;
+    }
     const review = $("lw-note-review");
     review.hidden = !text;
     review.querySelector("p").textContent = text.trim();
@@ -2211,6 +2254,11 @@ export function mountLanding({
       // must never overwrite the reopened dialog's checking state.
       const request = ++consentQuotaRequest;
       let view;
+      const external = Boolean(modelSelect?.selectedOptions?.[0]?.dataset.testing);
+      if (external) {
+        await refreshTestingModels(true);
+        if (request !== consentQuotaRequest) return;
+      }
       try {
         ({ view } = await createController.quota());
       } catch {
@@ -2220,6 +2268,30 @@ export function mountLanding({
           copy: "We couldn't check your remaining allowance. Creating will confirm it first.",
         };
       }
+      // Founder testing models have their own attempt cap. The shared compute limit
+      // still holds, and an unknown answer stays unknown.
+      const option = modelSelect?.selectedOptions?.[0];
+      if (view?.known && external) {
+        const left = Number(option.dataset.left ?? NaN);
+        view = !Number.isInteger(left)
+          ? { known: false, state: "unavailable" }
+          : {
+              ...view,
+              canGenerate: left > 0 && !view.computeExhausted,
+              copy: view.computeExhausted
+                ? `Creating is unavailable — today's shared allowance is used up. ${view.resetCopy}`
+                : left === 0
+                  ? `No AI Studio testing attempts left today. ${view.resetCopy}`
+                  : `${left} AI Studio testing attempts left today`,
+            };
+      }
+      // The built-in models can go on and let the server confirm; Google's can't.
+      if (external && !view?.known)
+        view = {
+          known: false,
+          state: "blocked",
+          copy: "We couldn't check this model's allowance. Cancel and try again, or choose another model.",
+        };
       if (!view || typeof view.copy !== "string" || !view.copy)
         view = {
           known: false,
@@ -2273,10 +2345,10 @@ export function mountLanding({
   // Continue holds while quota is checking or known-exhausted;
   // unavailable is differentiated and server admission stays
   // authoritative, so consent alone can proceed then.
+  const quotaStops = () => ["checking", "exhausted", "blocked"].includes(consentQuotaState);
   function syncConsentContinue() {
     const checked = $("lw-landing-consent-check").checked;
-    $("lw-landing-consent-continue").disabled =
-      !checked || consentQuotaState === "checking" || consentQuotaState === "exhausted";
+    $("lw-landing-consent-continue").disabled = !checked || quotaStops();
   }
   $("lw-landing-consent-check").addEventListener("change", syncConsentContinue);
   $("lw-landing-consent-cancel").onclick = () => {
@@ -2289,7 +2361,7 @@ export function mountLanding({
   $("lw-landing-consent-continue").onclick = async () => {
     if (creating || checkingAccount) return;
     // Defense in depth: disabled state is not the only gate.
-    if (consentQuotaState === "checking" || consentQuotaState === "exhausted") return;
+    if (quotaStops()) return;
     if (!$("lw-landing-consent-check").checked) return;
     const consent = $("lw-landing-consent-check").checked;
     if (createController?.settleAccount) {
@@ -2454,6 +2526,7 @@ export function mountLanding({
           for (const t of progressTimers) globalThis.clearTimeout?.(t);
           progressTimers = [];
           creating = false;
+          recountModels();
           start.removeAttribute("aria-busy");
           sync();
         }
@@ -2521,6 +2594,7 @@ export function mountLanding({
         announce("That didn't generate. Your idea is kept.", "error");
     } finally {
       creating = false;
+      recountModels();
       start.removeAttribute("aria-busy");
       sync();
       if (sameIdentity(identityKeyNow(), dispatchedIdentityKey)) start.focus();

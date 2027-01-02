@@ -1,6 +1,6 @@
 // Signed-in account generation, mounted through the account workspace router.
 // No pilot bearer, legacy reserveGeneration, provider fallback or schema here.
-import { geminiFailure, geminiModel } from "./gemini-testing.mjs";
+import { geminiFailure, geminiModel, TESTING_UNITS } from "./gemini-testing.mjs";
 import {
   completeDocument,
   inspectAccountGenerationRequest,
@@ -37,6 +37,8 @@ const headers = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
 };
+
+const offeredModel = (gemini, id) => gemini?.models.find((model) => model.id === id) ?? null;
 
 async function readBody(request) {
   if (!request.body) return null;
@@ -113,7 +115,7 @@ function prepare(
   )
     return { status: "invalid_input" };
   // Founder testing models never see an existing page, only a new idea.
-  const external = gemini && body.html == null ? geminiModel(body.model) : null;
+  const external = gemini && body.html == null ? offeredModel(gemini, body.model) : null;
   const model = external ?? chooseModel(body.model, configuredModel);
   if (!model)
     return {
@@ -149,7 +151,7 @@ function prepare(
         messages,
         completionParam: model.completionParam ?? "max_tokens",
         maxTokens: model.max,
-        neurons: external ? 1 : dispatchBound(model, messages),
+        neurons: external ? TESTING_UNITS : dispatchBound(model, messages),
       },
     };
   } catch (error) {
@@ -203,9 +205,10 @@ function dispatchOnce(
   gemini = null,
   liveModels = null,
   report = null,
+  countRequest = null,
 ) {
   return async (input) => {
-    const external = gemini ? geminiModel(input.modelId) : null;
+    const external = offeredModel(gemini, input.modelId);
     const model = external ?? chooseModel(undefined, input.modelId);
     if (
       !model ||
@@ -216,12 +219,17 @@ function dispatchOnce(
     let received = false;
     let invoked = false;
     let httpStatus = null;
-    const live = report !== null && liveModels?.has(model.id) === true;
+    const live =
+      report !== null &&
+      liveModels?.has(model.id) === true &&
+      (!external || gemini.streams?.(model.id) === true);
     const onText = live ? (piece) => report.text(piece, input.structured === true) : null;
     const single = {
       async run(id, options) {
         if (invoked) throw Error("Duplicate provider invocation refused");
         invoked = true;
+        // Only a number on the founder's screen, so a failed count never stops the page.
+        await countRequest?.(id).catch(() => console.warn("Liveward model count failed"));
         try {
           report?.sent(live);
           const result = external
@@ -285,6 +293,7 @@ export function createAccountGenerationHttp({
   forms = false, // whether a website can have a working form
   gemini = null, // founder testing models (gemini-testing.mjs)
   liveModels = null, // models read as they write (live-progress.mjs)
+  countRequest = null, // today's requests per model (model-usage.mjs)
   waitUntil,
 }) {
   const verifyDelivery = createAccountGenerationDelivery({
@@ -320,7 +329,7 @@ export function createAccountGenerationHttp({
         accountBinding,
         prepared: prepared.input,
         expectedIngress: ingress,
-        dispatch: dispatchOnce(provider, photoOptions, gemini, liveModels, report),
+        dispatch: dispatchOnce(provider, photoOptions, gemini, liveModels, report, countRequest),
         admitAccount: geminiModel(prepared.input.modelId) ? gemini.allows : null,
         verifyDelivery,
       });

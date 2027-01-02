@@ -3554,8 +3554,13 @@ fetch("/api/model-default")
     const choices = $("lw-landing-model");
     if (choices) {
       choices.options[0].textContent = "Default · " + r.label;
-      const same = [...choices.options].findIndex((o, i) => i > 0 && o.textContent === r.label);
+      // The founder's list may already carry a count after the name (lw-landing.mjs).
+      const same = [...choices.options].findIndex(
+        (o, i) => i > 0 && (o.dataset.label ?? o.textContent) === r.label,
+      );
       if (same > 0) {
+        choices.options[0].dataset.label = choices.options[0].textContent;
+        choices.options[0].textContent = "Default · " + choices.options[same].textContent;
         if (choices.selectedIndex === same) choices.value = "auto";
         choices.remove(same);
       }
