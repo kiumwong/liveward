@@ -4,7 +4,7 @@
 // #245 dedicated R9.2 generation progress screen — framework-free state
 // machine (Kevin, local only, 2026-12-26). No DOM, no timers, no network:
 // the host injects timestamps and renders deriveView(). Truthfulness rules:
-// no percentage, no invented steps, no ETA; counted / not-counted /
+// no percentage, no ETA, and a step moves only when the server reports it; counted / not-counted /
 // unconfirmed failures are distinct; cancel/back are offered only when the
 // backend capability makes them true. See SPEC.md.
 
@@ -17,6 +17,31 @@ const PENDING_COPY =
 // cannot establish "it hasn't failed", so that claim is removed.
 const SLOW_COPY = "This is taking a little longer. Please keep this page open.";
 const VERY_SLOW_COPY = "We’re still waiting for a result. Please keep this page open.";
+// With live steps on screen (src/live-progress.mjs).
+const STEPS_COPY = "This can take a minute or two. Please keep this page open.";
+const STILL_WRITING_COPY =
+  "This is taking longer than usual. It’s still writing, so please keep this page open.";
+// The server repeats itself every 10 seconds while text arrives.
+const QUIET_AFTER_MS = 25_000;
+const STAGES = ["sent", "writing", "checking"];
+const SECTION_NAMES = Object.freeze({
+  header: ["Header", "Writing your header"],
+  hero: ["Opening banner", "Writing your opening banner"],
+  services: ["Services", "Writing your services"],
+  menu: ["Menu", "Writing your menu"],
+  about: ["About", "Writing your about section"],
+  gallery: ["Gallery", "Writing your gallery"],
+  contact: ["Contact", "Writing your contact section"],
+  footer: ["Footer", "Writing your footer"],
+});
+const NO_PROGRESS = Object.freeze({
+  stage: null,
+  live: false,
+  sections: Object.freeze([]),
+  at: null,
+  quiet: false,
+});
+
 const UNCONFIRMED_COPY =
   "We couldn't confirm whether that generated, and it may still complete. Your idea is kept — please don't create again yet, so you don't use another generation. Check your usage or My websites below: a new draft there means it generated.";
 
@@ -49,6 +74,7 @@ export function createProgress() {
     startedAt: null,
     capabilities: Object.freeze({ cancelSupported: false, resumeSupported: false }),
     handoffEmitted: false,
+    progress: NO_PROGRESS, // only what the server reported for this attempt
   });
 }
 
@@ -101,6 +127,7 @@ function startAttempt(
         resumeSupported: capabilities?.resumeSupported === true,
       }),
       handoffEmitted: false,
+      progress: NO_PROGRESS,
     },
     [{ type: "submit-generation", attemptId }, announce(PENDING_COPY), focus("progress-heading")],
   );
@@ -143,11 +170,40 @@ export function dispatch(state, event) {
         focus("progress-heading"),
       ]);
     }
+    case "PROGRESS": {
+      // One report from the server about this attempt. Stages only move forward.
+      if (state.status !== "pending" || state.resumed) return reject(state, "not-pending");
+      if (event.attemptId !== state.attemptId) return reject(state, "stale-attempt");
+      const before = state.progress;
+      const next = STAGES.indexOf(event.stage);
+      if (next < 0 || next < STAGES.indexOf(before.stage)) return reject(state, "bad-stage");
+      if (event.section !== undefined && !Object.hasOwn(SECTION_NAMES, event.section))
+        return reject(state, "bad-section");
+      return accept({
+        ...state,
+        progress: Object.freeze({
+          stage: event.stage,
+          live: event.stage === "sent" ? event.live === true : before.live,
+          sections: event.section
+            ? Object.freeze([...before.sections, event.section])
+            : before.sections,
+          at: event.at ?? 0,
+          quiet: false,
+        }),
+      });
+    }
     case "TICK": {
       if (state.resumed) return reject(state, "resumed-attempt");
       if (state.status !== "pending" || state.startedAt === null)
         return reject(state, "not-pending");
       const elapsed = (event.at ?? 0) - state.startedAt;
+      const quiet =
+        state.progress.at !== null && (event.at ?? 0) - state.progress.at >= QUIET_AFTER_MS;
+      if (quiet !== state.progress.quiet)
+        state = Object.freeze({
+          ...state,
+          progress: Object.freeze({ ...state.progress, quiet }),
+        });
       if (elapsed >= VERY_SLOW_AFTER_MS && !state.verySlow)
         return accept({ ...state, slow: true, verySlow: true }, [announce(VERY_SLOW_COPY)]);
       if (elapsed >= SLOW_AFTER_MS && !state.slow)
@@ -452,6 +508,65 @@ export function layoutContract(width) {
   });
 }
 
+// The steps on screen: done, current, waiting or failed. Empty when nothing was
+// reported, or when the outcome is better told by the words alone.
+function progressSteps(state) {
+  const { stage, live, sections } = state.progress;
+  const at = STAGES.indexOf(stage);
+  const pending = state.status === "pending" && !state.resumed;
+  const opening = state.status === "completed" && !state.handoffFailed && stage !== null;
+  const failed =
+    state.status === "failed" &&
+    state.counted === true &&
+    stage !== null &&
+    !["charged-unsaved", "reload-generated"].includes(state.failureReason);
+  if (!pending && !opening && !failed) return [];
+  const written = opening || at >= 2;
+  const step = (status, label, items = []) => ({ status, label, items });
+  const steps = [stage === null ? step("current", "Sending your idea") : step("done", "Idea sent")];
+  const items = sections.map((kind, i) => {
+    const writing = !written && !failed && i === sections.length - 1;
+    const cut = failed && !written && i === sections.length - 1;
+    return {
+      label: SECTION_NAMES[kind][0],
+      note: writing ? "Writing now" : cut ? "Not finished" : "Written",
+      current: writing,
+    };
+  });
+  if (written) steps.push(step("done", "Page written", items));
+  else if (failed) return [...steps, step("failed", "The AI stopped before finishing", items)];
+  else if (stage === null) steps.push(step("waiting", "Write your page"));
+  else if (stage === "sent")
+    steps.push(
+      step(
+        "current",
+        live ? "Waiting for the AI to start writing" : "Waiting for the AI to finish your page",
+      ),
+    );
+  else
+    steps.push(
+      step(
+        "current",
+        sections.length ? SECTION_NAMES[sections.at(-1)][1] : "Writing your page",
+        items,
+      ),
+    );
+  if (failed) return [...steps, step("failed", "The page couldn’t be used")];
+  steps.push(
+    opening
+      ? step("done", "Page checked")
+      : written
+        ? step("current", "Checking the page")
+        : step("waiting", "Check the page"),
+  );
+  steps.push(
+    opening ? step("current", "Opening your editor") : step("waiting", "Open your editor"),
+  );
+  return steps;
+}
+// Spoken once per stage, not once per section.
+const STAGE_ANNOUNCEMENTS = { writing: "Writing your page.", checking: "Checking the page." };
+
 export function deriveView(state, { width = 1440, reducedMotion = false } = {}) {
   const pending = state.status === "pending";
   const actions = [];
@@ -528,11 +643,15 @@ export function deriveView(state, { width = 1440, reducedMotion = false } = {}) 
   const body = pending
     ? state.resumed
       ? RESUMED_COPY + (state.checkNote ? ` ${state.checkNote}` : "")
-      : state.verySlow
-        ? VERY_SLOW_COPY
-        : state.slow
-          ? SLOW_COPY
-          : PENDING_COPY
+      : state.progress.live && !state.progress.quiet && state.progress.stage !== "sent"
+        ? state.verySlow && state.progress.stage === "writing"
+          ? STILL_WRITING_COPY
+          : STEPS_COPY
+        : state.verySlow
+          ? VERY_SLOW_COPY
+          : state.slow
+            ? SLOW_COPY
+            : PENDING_COPY
     : state.status === "failed"
       ? failureCopy(state) + (state.checkNote ? ` ${state.checkNote}` : "")
       : state.status === "cancelled"
@@ -560,10 +679,12 @@ export function deriveView(state, { width = 1440, reducedMotion = false } = {}) 
     indicator: Object.freeze({
       kind: pending ? "indeterminate" : "none",
       percent: null, // never simulated
-      steps: Object.freeze([]), // never invented
+      steps: Object.freeze([]), // the bar has none; see view.steps
       ariaValueNow: null, // indeterminate progressbar omits valuenow
       animation: pending && !reducedMotion ? "indeterminate" : "none",
     }),
+    steps: Object.freeze(progressSteps(state)),
+    stageAnnouncement: (pending && STAGE_ANNOUNCEMENTS[state.progress.stage]) || "",
     actions: Object.freeze(actions.map((a) => Object.freeze(a))),
     submitEnabled: state.status === "idle" && !state.unreconciled,
     retryBlockedUnreconciled: state.unreconciled,
@@ -790,6 +911,66 @@ export function mapCreateOutcome(result, { attemptId } = {}) {
 }
 
 // --- DOM renderer (joined Studio host) ---
+const STEP_WORDS = { done: "Done: ", current: "Now: ", waiting: "Next: ", failed: "Stopped: " };
+const STEP_ICONS = {
+  done: ["M7.5 12.4l3 3 6-6.4"],
+  current: [],
+  waiting: [],
+  failed: ["M12 6.5v7", "M12 17v.2"],
+};
+function stepIcon(doc, status) {
+  const make = (name, attributes) => {
+    const el = doc.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, value);
+    return el;
+  };
+  const svg = make("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" });
+  svg.append(make("circle", { class: "ring", cx: 12, cy: 12, r: 10 }));
+  if (status === "current") svg.append(make("circle", { class: "dot", cx: 12, cy: 12, r: 5 }));
+  for (const d of STEP_ICONS[status]) svg.append(make("path", { d }));
+  return svg;
+}
+function renderSteps(doc, view) {
+  const stage = doc.getElementById("lw-landing-progress-stage");
+  if (stage && stage.textContent !== view.stageAnnouncement)
+    stage.textContent = view.stageAnnouncement;
+  const list = doc.getElementById("lw-landing-progress-steps");
+  if (!list) return;
+  list.hidden = view.steps.length === 0;
+  // Redraw only on a real change, so the moving dot does not restart.
+  const key = JSON.stringify(view.steps);
+  if (list.dataset.key === key) return;
+  list.dataset.key = key;
+  const el = (tag, className, text) => {
+    const node = doc.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  };
+  list.replaceChildren(
+    ...view.steps.map(({ status, label, items }) => {
+      const row = el("li");
+      row.dataset.status = status;
+      if (status === "current") row.setAttribute("aria-current", "step");
+      const words = el("div");
+      const title = el("p", "lw-step-label");
+      title.append(el("span", "lw-step-word", STEP_WORDS[status]), label);
+      words.append(title);
+      if (items.length) {
+        const sections = el("ul");
+        for (const item of items) {
+          const line = el("li");
+          if (item.current) line.dataset.current = "true";
+          line.append(el("span", "", item.label), " ", el("span", "", item.note));
+          sections.append(line);
+        }
+        words.append(sections);
+      }
+      row.append(stepIcon(doc, status), words);
+      return row;
+    }),
+  );
+}
 export function renderCreateProgress(doc, view, onAction) {
   const section = doc.getElementById("lw-landing-progress");
   if (!section) return false;
@@ -804,13 +985,15 @@ export function renderCreateProgress(doc, view, onAction) {
   recap.textContent = recapText;
   recap.hidden = !recapText;
   const body = doc.getElementById("lw-landing-progress-status");
-  body.textContent = view.liveRegion.message;
+  // Setting the same words again would make a screen reader repeat them.
+  if (body.textContent !== view.liveRegion.message) body.textContent = view.liveRegion.message;
   body.dataset.state =
     view.status === "failed" ? "error" : view.status === "pending" ? "pending" : "";
   const indicator = doc.getElementById("lw-landing-progress-indicator");
-  indicator.hidden = view.indicator.kind === "none";
+  renderSteps(doc, view);
+  indicator.hidden = view.indicator.kind === "none" || view.steps.length > 0;
   indicator.dataset.animation = view.indicator.animation;
-  // Indeterminate: deliberately no aria-valuenow / percentage / steps.
+  // Indeterminate: deliberately no aria-valuenow or percentage.
   indicator.removeAttribute?.("aria-valuenow");
   const actions = doc.getElementById("lw-landing-progress-actions");
   actions.innerHTML = "";

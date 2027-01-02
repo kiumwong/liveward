@@ -2,6 +2,7 @@ import { workspaceModeAllowed, workspaceSourceFence } from "./workspace-producti
 // Local-only mounted Worker route composition. No production flag, runtime secret,
 // migration, paid provider or production activation is introduced here.
 import { createAccountGenerationHttp } from "./account-generation-http.mjs";
+import { liveModelIds } from "./live-progress.mjs";
 import { assetsPhotosOptions } from "./photo-options.mjs";
 import { reservePhotoCheck } from "./photo-inspiration.mjs";
 import { structuredGenerationEnabled } from "./section-generation.mjs";
@@ -177,6 +178,7 @@ export function createAccountWorkspaceCandidateRouter({
           forms: canPublish && publishing.forms === true,
           photos: studioPhotoInspirationEnabled(env),
           gemini: geminiTesting(env),
+          liveModels: liveModelIds(env),
           waitUntil: ctx?.waitUntil ? (work) => ctx.waitUntil(work) : undefined,
         })(request);
       }

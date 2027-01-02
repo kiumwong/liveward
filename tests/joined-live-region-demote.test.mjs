@@ -34,6 +34,7 @@ test("landing create status and dialog errors stay live after demotion", () => {
     fakeEl("", { "aria-live": "assertive" }),
     fakeEl("lw-library-count", { role: "status" }),
     fakeEl("lw-inspiration-status", { role: "status" }),
+    fakeEl("lw-landing-progress-stage", { role: "status", "aria-live": "polite" }),
   ];
   const demoted = demoteLiveRegions(fakeDoc(els));
   for (const id of LIVE_REGION_KEEP_IDS) {

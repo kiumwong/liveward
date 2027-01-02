@@ -117,14 +117,58 @@ function prepare(input) {
   }
 }
 
-async function readBounded(response, current, signal) {
+// A progress line (src/live-progress.mjs): a stage and at most a section kind,
+// both from fixed lists. Anything else stays in the reply and is refused there.
+const SECTIONS = new Set([
+  "header",
+  "hero",
+  "services",
+  "menu",
+  "about",
+  "gallery",
+  "contact",
+  "footer",
+]);
+const MAX_PROGRESS_FRAMES = 400;
+function progressFrame(line) {
+  if (line.length > 200 || !line.startsWith('{"type":"progress"')) return null;
+  try {
+    const frame = JSON.parse(line);
+    if (frame.type !== "progress") return null;
+    const { stage, section, live } = frame;
+    if (stage === "sent" && exact(frame, ["type", "stage", "live"]) && typeof live === "boolean")
+      return Object.freeze({ stage, live });
+    if (stage === "writing" && exact(frame, ["type", "stage"])) return Object.freeze({ stage });
+    if (stage === "writing" && exact(frame, ["type", "stage", "section"]) && SECTIONS.has(section))
+      return Object.freeze({ stage, section });
+    if (stage === "checking" && exact(frame, ["type", "stage"])) return Object.freeze({ stage });
+  } catch {
+    // Not a progress line.
+  }
+  return null;
+}
+
+async function readBounded(response, current, signal, onProgress = null) {
   if (!response.body) return null;
   const reader = response.body.getReader();
   const decoder = new globalThis.TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const cancel = () => void reader.cancel().catch(() => {});
   signal.addEventListener("abort", cancel, { once: true });
   let count = 0,
+    frames = 0,
     output = "";
+  const takeProgress = () => {
+    for (let end; onProgress && (end = output.indexOf("\n")) !== -1; ) {
+      const frame = progressFrame(output.slice(0, end));
+      if (!frame || ++frames > MAX_PROGRESS_FRAMES) return;
+      output = output.slice(end + 1);
+      try {
+        onProgress(frame);
+      } catch {
+        // The screen must never stop the reply.
+      }
+    }
+  };
   try {
     while (current()) {
       const part = await reader.read();
@@ -133,6 +177,7 @@ async function readBounded(response, current, signal) {
       count += part.value.byteLength;
       if (count > MAX_RESPONSE_BYTES) return null;
       output += decoder.decode(part.value, { stream: true });
+      takeProgress();
     }
     return null;
   } catch {
@@ -309,12 +354,14 @@ export function createAccountGenerationClient({
     let currentStatus = () => "unknown";
     try {
       const stream = options?.stream ?? true;
+      const onProgress = options?.onProgress ?? null;
       if (
         !options ||
         typeof options !== "object" ||
         Array.isArray(options) ||
-        Object.keys(options).some((k) => k !== "stream") ||
-        typeof stream !== "boolean"
+        Object.keys(options).some((k) => k !== "stream" && k !== "onProgress") ||
+        typeof stream !== "boolean" ||
+        (onProgress !== null && typeof onProgress !== "function")
       )
         return result("invalid_input");
       // Capture before serializing input. A getter/transport cannot silently
@@ -380,6 +427,7 @@ export function createAccountGenerationClient({
           [ACCOUNT_REF_HEADER]: binding.accountRef,
           "X-Liveward-Operation": op,
           Accept: stream ? NDJSON : "application/json",
+          ...(stream && onProgress ? { "X-Liveward-Progress": "1" } : {}),
         },
         body: prepared.body,
       });
@@ -391,7 +439,7 @@ export function createAccountGenerationClient({
       if (!response || response.redirected || !Number.isInteger(response.status))
         return result("unknown");
       const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
-      const raw = await readBounded(response, current, signal);
+      const raw = await readBounded(response, current, signal, type === NDJSON ? onProgress : null);
       const after = currentStatus();
       if (after !== "current") return result(after);
       if (raw === null) return result("unknown");

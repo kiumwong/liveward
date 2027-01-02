@@ -254,6 +254,21 @@ globalThis.fetch=async(url,init)=>{
   const body=JSON.parse(init.body);
   googleCalls.push({model:body.model,messages:JSON.stringify(body.messages)});
   if(mockFailure==="throw")return new Response("overloaded",{status:503});
+  if(body.stream){
+    // The same reply, written over about two seconds so the live steps can be seen.
+    const text=JSON.stringify(${JSON.stringify(SECTION_FIXTURE)});
+    const size=Math.ceil(text.length/20);
+    const cut=mockFailure==="cut";
+    const encoder=new TextEncoder();
+    let at=0;
+    return new Response(new ReadableStream({async pull(c){
+      await new Promise(resolve=>setTimeout(resolve,100));
+      const send=(value)=>c.enqueue(encoder.encode("data: "+(typeof value==="string"?value:JSON.stringify(value))+"\\n\\n"));
+      if(cut&&at>=text.length/2)return c.close();
+      if(at<text.length){send({choices:[{delta:{content:text.slice(at,at+size)},finish_reason:null}]});at+=size;return;}
+      send({choices:[{delta:{},finish_reason:"stop"}]});send("[DONE]");c.close();
+    }}),{headers:{"Content-Type":"text/event-stream"}});
+  }
   return Response.json({choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}});
 };
 const candidate=createAccountWorkspaceCandidateWorker({
@@ -287,7 +302,7 @@ export default {async fetch(req,env,ctx){
         return path.startsWith("/workspace-runtime/")&&Object.hasOwn(assets,name)
           ?new Response(assets[name],{headers:{"Content-Type":"text/javascript"}}):new Response(null,{status:404});
       }},
-      ...(geminiMode?{GEMINI_API_KEY:"fixture-gemini-key",GEMINI_IN_CREATE:geminiMode}:{}),
+      ...(geminiMode?{LIVE_PROGRESS_MODELS:"gemini-3.6-flash",GEMINI_API_KEY:"fixture-gemini-key",GEMINI_IN_CREATE:geminiMode}:{}),
       AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");if(lastProviderInput.includes("image_url"))return {choices:[{finish_reason:"stop",message:{content:'{"colors":["#a1b2c3"],"mood":["cozy"],"layouts":["gallery-masonry"]}'}}],usage:{prompt_tokens:100,completion_tokens:30}};if(sectionsOn&&lastProviderInput.includes("Return only one JSON object"))return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}};return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
     const result=new URL(req.url).pathname==="/api/health" && req.method==="GET"
       ? await worker.fetch(req,{...productionEnv,PILOT_TOKEN:undefined},ctx)
@@ -312,7 +327,7 @@ export default {async fetch(req,env,ctx){
   }
   if (req.method === "POST" && new URL(req.url).pathname === "/__fixture/provider-failure") {
     const outcome = req.headers.get("X-Fixture-Outcome");
-    if (!["none","throw","invalid"].includes(outcome)) return new Response(null,{status:400});
+    if (!["none","throw","invalid","cut"].includes(outcome)) return new Response(null,{status:400});
     mockFailure = outcome;
     return new Response(null,{status:204});
   }

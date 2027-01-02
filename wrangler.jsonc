@@ -28,6 +28,9 @@
     // Free Google Gemini models in Create (src/gemini-testing.mjs): "founder"
     // or "off". Only for a Google project with no billing (docs/DECISIONS.md).
     "GEMINI_IN_CREATE": "founder",
+    // Models whose progress shows while they write (src/live-progress.mjs),
+    // by exact id, comma separated. "" turns it off; Create works the same.
+    "LIVE_PROGRESS_MODELS": "gemini-3.6-flash,gemini-3.5-flash-lite",
   },
   "d1_databases": [
     {

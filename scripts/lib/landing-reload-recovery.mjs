@@ -78,7 +78,9 @@ export async function rehearseReloadDuringCreate({
       const intercept = async (route) => {
         sentOperation = route.request().headers()["x-liveward-operation"];
         if (outcome === "generated") {
-          const reply = JSON.parse(await (await route.fetch()).text());
+          // Progress lines come first; the result is the last one.
+          const lines = (await (await route.fetch()).text()).trim().split("\n");
+          const reply = JSON.parse(lines.at(-1));
           sentResult = reply.data?.status + ":" + (reply.data?.reason ?? "");
         } else {
           const at = Date.now() - 16 * 60_000;

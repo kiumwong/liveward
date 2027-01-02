@@ -6,6 +6,7 @@
 // only while GEMINI_API_KEY is set and GEMINI_IN_CREATE is "founder". Opening them to anyone else needs the
 // consent box, privacy policy and region check in docs/DECISIONS.md (Dec 10).
 import { founderAllowanceAccount } from "./founder-personal-allowance.mjs";
+import { readChatStream } from "./live-progress.mjs";
 
 export const MODELS_PATH = "/api/workspace/models";
 const ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
@@ -67,7 +68,8 @@ export function geminiTesting(env, fetchImpl = globalThis.fetch) {
     allows: (accountId) => accountId === founder,
     // The Workers AI binding's shape, so replies get the same checks and repair.
     provider: Object.freeze({
-      async run(id, options) {
+      // onText asks for the reply as it is written; the result is the same either way.
+      async run(id, options, onText = null) {
         if (!geminiModel(id)) throw Error("Model not allowlisted for provider");
         const res = await fetchImpl(ENDPOINT, {
           method: "POST",
@@ -76,6 +78,7 @@ export function geminiTesting(env, fetchImpl = globalThis.fetch) {
             model: id,
             messages: options.messages,
             max_tokens: options.max_tokens,
+            ...(onText ? { stream: true } : {}),
           }),
           redirect: "manual",
           signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -85,6 +88,12 @@ export function geminiTesting(env, fetchImpl = globalThis.fetch) {
           res.body?.cancel().catch(() => {});
           throw Object.assign(Error("provider status " + res.status), { status: res.status });
         }
+        if (
+          onText &&
+          res.body &&
+          /^text\/event-stream/i.test(res.headers.get("Content-Type") ?? "")
+        )
+          return readChatStream(res.body, onText);
         const text = await res.text();
         if (text.length > MAX_RESPONSE_CHARS) throw Error("provider response too large");
         return JSON.parse(text);

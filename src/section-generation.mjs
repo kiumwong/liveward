@@ -290,7 +290,14 @@ export function sectionMessages(prompt, references = [], photoOptions = null) {
 // Runs one inference and returns { html, revision, manifest, metrics, facts }
 // (facts: the invented-fact report, only when something was replaced).
 // Throws GenerationError with a fixed code on any failure.
-export async function generateSections(provider, model, messages, revisionId, photoOptions = null) {
+export async function generateSections(
+  provider,
+  model,
+  messages,
+  revisionId,
+  photoOptions = null,
+  onOutput = () => {},
+) {
   const start = Date.now();
   let result;
   try {
@@ -305,6 +312,7 @@ export async function generateSections(provider, model, messages, revisionId, ph
     metrics,
     "The model reached its output token limit. Try a shorter website prompt.",
   );
+  onOutput(); // as in generateText: only once the reply is known to be complete
   const parsed = revisionAndPhotosFromReply(raw, revisionId);
   const scrubbed = parsed ? scrubRevisionFacts(parsed.revision, userSourceText(messages)) : null;
   let revision = scrubbed?.revision ?? null;

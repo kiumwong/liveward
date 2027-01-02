@@ -22,7 +22,13 @@ import {
 import { stripInjectedFonts } from "../public/design.js";
 import { workspaceSourceFence } from "./workspace-production-policy.mjs";
 import { createAccountGenerationDelivery } from "./account-generation-delivery.mjs";
-import { exactRepair, generateSections, sectionMessages } from "./section-generation.mjs";
+import {
+  exactRepair,
+  generateSections,
+  SECTION_KINDS,
+  sectionMessages,
+} from "./section-generation.mjs";
+import { createProgressReporter, readChatStream } from "./live-progress.mjs";
 
 const MAX_BODY_BYTES = 240000;
 const STREAM = "application/x-ndjson";
@@ -175,11 +181,29 @@ function response(result) {
   return Response.json(result, { status, headers });
 }
 
+// Workers AI answers a streamed request with the event stream itself. Usage is
+// asked for because Gemma's reply is refused without it (generation.mjs).
+async function runWorkersAi(provider, id, options, onText) {
+  if (!onText) return provider.run(id, options);
+  const result = await provider.run(id, {
+    ...options,
+    stream: true,
+    stream_options: { include_usage: true },
+  });
+  return typeof result?.getReader === "function" ? readChatStream(result, onText) : result;
+}
+
 // Only a provider response actually received before output validation fails
 // can be classified as failed_counted. A thrown provider call remains unknown,
 // except for a free external model: an unknown result blocks the account's next
 // Create to prevent an overlapping charge, and these have none.
-function dispatchOnce(provider, photoOptions = null, gemini = null) {
+function dispatchOnce(
+  provider,
+  photoOptions = null,
+  gemini = null,
+  liveModels = null,
+  report = null,
+) {
   return async (input) => {
     const external = gemini ? geminiModel(input.modelId) : null;
     const model = external ?? chooseModel(undefined, input.modelId);
@@ -192,12 +216,17 @@ function dispatchOnce(provider, photoOptions = null, gemini = null) {
     let received = false;
     let invoked = false;
     let httpStatus = null;
+    const live = report !== null && liveModels?.has(model.id) === true;
+    const onText = live ? (piece) => report.text(piece, input.structured === true) : null;
     const single = {
       async run(id, options) {
         if (invoked) throw Error("Duplicate provider invocation refused");
         invoked = true;
         try {
-          const result = await (external ? gemini.provider : provider).run(id, options);
+          report?.sent(live);
+          const result = external
+            ? await gemini.provider.run(id, options, onText)
+            : await runWorkersAi(provider, id, options, onText);
           received = true;
           return result;
         } catch (error) {
@@ -211,13 +240,26 @@ function dispatchOnce(provider, photoOptions = null, gemini = null) {
         // The server assigns the stored revision id at Save; "draft" marks an
         // unsaved candidate. The renderer's own CSP meta is the only change
         // repair may make, so any other drift fails as a counted failure.
-        const result = await generateSections(single, model, input.messages, "draft", photoOptions);
+        const result = await generateSections(
+          single,
+          model,
+          input.messages,
+          "draft",
+          photoOptions,
+          report?.checking,
+        );
         const repaired = exactRepair(result.html);
         if (!repaired)
           return { status: "failed_counted", ...(external ? { reason: "ai_format" } : {}) };
         return { status: "completed", html: repaired.html, revision: result.revision };
       }
-      const result = await generateText(single, model, input.messages, undefined, photoOptions);
+      const result = await generateText(
+        single,
+        model,
+        input.messages,
+        report?.checking,
+        photoOptions,
+      );
       return { status: "completed", html: result.html };
     } catch (error) {
       if (!external) return { status: received ? "failed_counted" : "unknown" };
@@ -242,6 +284,7 @@ export function createAccountGenerationHttp({
   photos = false, // whether a checked photo may be used as inspiration (#176)
   forms = false, // whether a website can have a working form
   gemini = null, // founder testing models (gemini-testing.mjs)
+  liveModels = null, // models read as they write (live-progress.mjs)
   waitUntil,
 }) {
   const verifyDelivery = createAccountGenerationDelivery({
@@ -268,7 +311,7 @@ export function createAccountGenerationHttp({
       gemini,
     );
     if (prepared.status !== "prepared") return response({ status: prepared.status });
-    const execute = () => {
+    const execute = (report = null) => {
       const work = runAccountGeneration({
         mode,
         request,
@@ -277,7 +320,7 @@ export function createAccountGenerationHttp({
         accountBinding,
         prepared: prepared.input,
         expectedIngress: ingress,
-        dispatch: dispatchOnce(provider, photoOptions, gemini),
+        dispatch: dispatchOnce(provider, photoOptions, gemini, liveModels, report),
         admitAccount: geminiModel(prepared.input.modelId) ? gemini.allows : null,
         verifyDelivery,
       });
@@ -289,13 +332,21 @@ export function createAccountGenerationHttp({
     };
     if (request.headers.get("Accept") !== STREAM) return response(await execute());
 
-    // Transport emits the ordinary terminal result envelope. It never
+    // Transport emits the ordinary terminal result envelope, after progress
+    // frames only when this page asked for them: an older page that is still
+    // open would take any extra line for a broken reply. It never
     // retries, switches provider or refunds if the reader disconnects.
     let cancelled = false;
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
       start(controller) {
-        void execute().then((result) => {
+        const report =
+          request.headers.get("X-Liveward-Progress") === "1"
+            ? createProgressReporter((frame) => {
+                if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify(frame) + "\n"));
+              }, SECTION_KINDS)
+            : null;
+        void execute(report).then((result) => {
           if (cancelled) return;
           try {
             controller.enqueue(
