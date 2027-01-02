@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createAccountGenerationHttp } from "../src/account-generation-http.mjs";
 import { DatabaseSync } from "node:sqlite";
-import { GEMINI_MODELS, createTestingModelsHttp, geminiTesting } from "../src/gemini-testing.mjs";
+import {
+  BEST_FIRST,
+  GEMINI_MODELS,
+  createTestingModelsHttp,
+  geminiModel,
+  geminiTesting,
+  usedUp,
+} from "../src/gemini-testing.mjs";
 import { countModelRequest, readModelRequests } from "../src/model-usage.mjs";
 import { createCreationContract } from "../public/join/studio-join.mjs";
 import { mapCreateOutcome, reasonCopy } from "../public/lw-create-progress.mjs";
@@ -422,6 +429,11 @@ test("the extra models are listed for the founder only", async () => {
   assert.equal((await list(customer, open, "US", 20)).length, 8);
   assert.equal((await list(founder, open, "US", 20)).length, 11);
   assert.deepEqual(await list(customer, open, "FR"), []);
+  // Gemma 4 26B is the last resort, so "best" stays while anything is left.
+  const only = new Map(GEMINI_MODELS.map((m) => [m.id, m.perDay]));
+  only.delete("gemma-4-26b-a4b-it");
+  const last = BEST_FIRST.find((id) => !usedUp(geminiModel(id), only));
+  assert.equal(last, "gemma-4-26b-a4b-it");
   // The better models go first; when one runs out, the next takes its place.
   const best = async (...args) => (await list(...args)).filter((m) => m.best).map((m) => m.id);
   assert.deepEqual(await best(customer, open, "US", 20), ["gemini-3.8-flash"]);
@@ -446,7 +458,15 @@ test("opened to everyone, Google needs agreement to each request, an allowed cou
     }
   const readRequests = async () => new Map([["gemini-3.6-flash", 20]]);
   const full = generation({ accountId: customer, settings, readRequests });
-  assert.deepEqual(await full.send(ask()), { status: "limit", reason: "shared_compute" });
+  const refused = await full.send(ask());
+  assert.deepEqual(refused, { status: "limit", reason: "model_used_up" });
+  // Only that model is out: no reset to wait for, and another one is offered.
+  const shown = mapCreateOutcome(refused, { attemptId: "a" });
+  assert.deepEqual(
+    [shown.reason, shown.counted, shown.retryAllowed],
+    ["model-used-up", false, false],
+  );
+  assert.match(landingCreateMessage(refused), /no free requests left today.*another AI model/);
   assert.deepEqual([...full.calls.google, ...full.calls.reserved], []);
   assert.equal((await full.send(ask("gemini-helium"))).status, "completed");
   const unread = generation({ accountId: customer, settings, readRequests: async () => null });

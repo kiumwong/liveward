@@ -102,7 +102,7 @@ try {
     await page.selectOption("#lw-landing-model", "gemini-3.6-flash");
     assert.match(
       await page.innerText("#lw-landing-model-hint"),
-      /may use your idea to train its AI/,
+      /may use your idea, notes and inspiration details/,
     );
     if (process.env.LW_LIBRARY_SHOTS)
       await page.screenshot({ path: process.env.LW_LIBRARY_SHOTS + "/model-" + width + ".png" });

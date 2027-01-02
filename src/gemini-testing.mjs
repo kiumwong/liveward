@@ -273,6 +273,7 @@ export const BEST_FIRST = Object.freeze([
   "gemma-4-31b-it",
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
+  "gemma-4-26b-a4b-it",
 ]);
 
 // A model whose free requests for the day are used up, by Liveward's own count.

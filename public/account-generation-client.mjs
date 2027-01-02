@@ -13,6 +13,7 @@ const limits = new Set([
   "shared_attempts",
   "shared_compute",
   "testing_attempts",
+  "model_used_up",
 ]);
 const codes = Object.freeze({
   completed: 200,

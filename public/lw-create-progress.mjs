@@ -327,6 +327,8 @@ const REASON_COPY = {
   // allowance when shared capacity may be what ran out (Dot #1).
   "limit-personal": "You've used today's free generations. Your idea is kept.",
   "limit-shared": "Today's shared free allowance is used up. Your idea is kept.",
+  "model-used-up":
+    "That Google model has no free requests left today, so nothing was sent or counted. Your idea is kept. Choose another AI model.",
   "limit-model":
     "There isn't enough of today's shared free allowance left for this AI model. Your idea is kept. The default model needs less, so it may still work.",
   "limit-unknown": "Today's free generations are used up. Your idea is kept.",
@@ -469,6 +471,8 @@ export function deriveView(state, { width = 1440, reducedMotion = false } = {}) 
     // Reason decides the next action — never a blanket Try again.
     if (state.failureReason === "sign-in")
       actions.push({ id: "sign-in", label: "Sign in", enabled: true });
+    else if (state.failureReason === "model-used-up")
+      actions.push({ id: "choose-model", label: "Choose another model", enabled: true });
     else if (
       state.failureReason === "limit" ||
       (state.failureReason === "busy" && state.counted !== null)
@@ -724,7 +728,9 @@ export function mapCreateOutcome(result, { attemptId } = {}) {
   // stays null so copy never claims personal exhaustion.
   const reason =
     sourceStatus === "limit"
-      ? "limit"
+      ? result?.reason === "model_used_up"
+        ? "model-used-up"
+        : "limit"
       : ["sign_in_required", "guest_off", "account_changed_before_send"].includes(sourceStatus)
         ? "sign-in"
         : ["local_busy", "active"].includes(sourceStatus)
@@ -776,7 +782,8 @@ export function mapCreateOutcome(result, { attemptId } = {}) {
     reason,
     limitScope,
     resetAtUtc,
-    retryAllowed: counted !== null && !["limit", "sign-in", "busy"].includes(reason),
+    retryAllowed:
+      counted !== null && !["limit", "model-used-up", "sign-in", "busy"].includes(reason),
     classification,
     event: Object.freeze({
       type: "RESOLVE_FAILED",

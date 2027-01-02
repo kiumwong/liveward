@@ -179,7 +179,7 @@ export function mountLanding({
     }
     modelSelect.value = wantedModel;
     modelHint.textContent = option?.dataset.testing
-      ? "Free from Google, which may use your idea to train its AI. We’ll ask you first each time." +
+      ? "Free from Google, which may use your idea, notes and inspiration details to train its AI. We’ll ask you first each time." +
         (option.dataset.counted
           ? " Counts are Liveward’s own and restart at midnight Pacific time."
           : "") +
@@ -248,6 +248,11 @@ export function mountLanding({
     if (request !== modelRequest) return;
     show(models);
   }
+  const openModelPicker = () => {
+    const panel = modelSelect?.closest("details");
+    if (panel) panel.open = true;
+    modelSelect?.focus();
+  };
   // After a Create, show the request it used.
   const recountModels = () => {
     if ([...(modelSelect?.options ?? [])].some((o) => o.dataset?.testing))
@@ -1751,12 +1756,13 @@ export function mountLanding({
       start.onclick();
       return;
     }
-    if (id === "back" || id === "sign-in") {
+    if (id === "back" || id === "sign-in" || id === "choose-model") {
       const reason = progress.failureReason;
       applyProgress({ type: "BACK" });
       hideProgress();
       sync();
-      if (id === "sign-in" || reason === "sign-in") {
+      if (id === "choose-model") openModelPicker();
+      else if (id === "sign-in" || reason === "sign-in") {
         setSignedIn(false);
         openDlg($("lw-landing-auth-dialog"));
       } else if (
@@ -2258,7 +2264,7 @@ export function mountLanding({
     }
     if (modelSelect?.selectedOptions?.[0]?.dataset.missing) {
       announce("The model you chose isn’t available right now. Choose another model.", "error");
-      modelSelect.focus();
+      openModelPicker();
       return;
     }
     const review = $("lw-note-review");
